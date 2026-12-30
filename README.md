@@ -2,78 +2,77 @@
 
 The teacher shows a QR code in class. Students turn on GPS, scan it, choose department, section and name, and are marked present only if their phone is in the classroom.
 
-Needs Python 3.10 or newer.
+It runs on Vercel and keeps all data in MongoDB Atlas.
 
-## 1. Run it on your computer
+## 1. Make the MongoDB Atlas database
 
-Windows (PowerShell, inside this folder):
+1. Sign in at https://cloud.mongodb.com and create a **Free** cluster. Choose Mumbai as the region if it is offered, otherwise Singapore.
+2. **Database Access:** add a user with "Read and write to any database". Use a long password with only letters and numbers.
+3. **Network Access:** add `0.0.0.0/0`. Vercel has no fixed address, so Atlas must allow all of them. The password is then the only lock, so keep it long and private.
+4. **Connect, Drivers:** copy the link. Put your real password in place of `<db_password>`, and add `attendance` after the `/`:
+
+   ```
+   mongodb+srv://USER:PASSWORD@cluster0.xxxxx.mongodb.net/attendance?retryWrites=true&w=majority
+   ```
+
+## 2. Put it on Vercel
+
+Install Node.js from https://nodejs.org, then in PowerShell, inside this folder:
+
+```powershell
+npx vercel@latest login
+npx vercel@latest
+```
+
+Accept the suggested answers. The first deployment shows "The site is not ready yet", which is expected.
+
+In the Vercel dashboard open the project, then **Settings, Environment Variables**, and add these for Production:
+
+| Name | Value |
+|---|---|
+| `MONGODB_URI` | The link from step 1 |
+| `SETUP_CODE` | Any long secret word. You type it once to create the admin. |
+
+Deploy again so that the site sees them:
+
+```powershell
+npx vercel@latest --prod
+```
+
+Open the `https://YOUR-PROJECT.vercel.app` address and create the admin with your setup code. The admin logs in with the password only, so choose a long one.
+
+Instead of the commands, you can put this folder in a **private** GitHub repository and import it at https://vercel.com/new. Add the two variables on that page before you press Deploy.
+
+### If something is wrong
+
+| You see | Do this |
+|---|---|
+| "The database link is missing" | Add `MONGODB_URI`, then deploy again. |
+| "The database did not answer" | Allow `0.0.0.0/0` in Atlas Network Access, and resume the cluster if it is paused. |
+| "Atlas refused the login" | Fix the username or password inside `MONGODB_URI`. |
+| Students see a Vercel login page | Open the site by its short `YOUR-PROJECT.vercel.app` address. In Settings, Deployment Protection, do not protect all deployments. |
+
+## 3. Run it on your own computer (optional)
+
+PowerShell:
 
 ```powershell
 py -m venv venv
 venv\Scripts\python -m pip install -r requirements.txt
+$env:MONGODB_URI = "your Atlas link"
 venv\Scripts\python app.py
 ```
 
-Kali Linux:
+Linux: use `python3 -m venv venv`, `venv/bin/python` and `export MONGODB_URI='your Atlas link'`.
 
-```bash
-python3 -m venv venv
-venv/bin/pip install -r requirements.txt
-venv/bin/python app.py
-```
+It prints the address and, if you did not set `SETUP_CODE`, a setup code. This uses the same data as the online site if the link is the same. Phones share GPS only with an https site, so test phones on the Vercel address.
 
-Expected output:
-
-```
-Open http://localhost:8000
-Setup code for the first account: xxxxxxxx
-```
-
-Open that address and create the first account with the setup code. This account is the admin. The admin logs in with the password only, so choose a long one. Other teachers, added under Account, log in with email and password.
-
-## 2. Try it with real phones
-
-Phones share GPS only with an **https** site, so `http://192.168.x.x:8000` will not work. A free Cloudflare quick tunnel gives a temporary https link.
-
-1. Install `cloudflared` from https://developers.cloudflare.com/tunnel/downloads/
-2. Keep `app.py` running. In a second terminal run:
-
-   ```
-   cloudflared tunnel --url http://localhost:8000
-   ```
-3. It prints a link ending in `trycloudflare.com`. Open **that link** on your laptop too, not localhost, because the QR code uses the address you opened.
-
-The link is public while the command runs and changes each time. Cloudflare says quick tunnels are for testing, not for daily use.
-
-## 3. Use it
+## 4. Use it
 
 1. **Classrooms:** stand in the middle of the room with your phone and tap "Use my current location". Keep still for 20 seconds. You can also paste the numbers from Google Maps. Do this once per room.
 2. **Batches:** create a batch and paste the students (roll no, name, dept, section) from Excel, or upload an .xlsx or CSV file.
 3. **Classes:** choose the batch, subject and classroom, set the location range, then start. The range can be 10 to 10000 metres and is the exact limit. If students inside the room are refused, raise it, because indoor GPS is often off by 10 to 30 m. Put the QR code on the projector. To change the range during class, type a new number and press "New QR with this range". The old code stops working.
 4. Fix mistakes with "Mark present" or "Mark absent". Download the CSV from the class page, or see percentages in the batch report.
-
-## 4. Put it online for daily use
-
-PythonAnywhere has a free plan that keeps the database file. It allows one web app, and unused apps expire after a month, so log in there regularly.
-
-1. Upload this folder to `/home/YOURNAME/attendance-web`.
-2. In a Bash console:
-
-   ```bash
-   mkvirtualenv --python=/usr/bin/python3.13 attendance
-   pip install -r ~/attendance-web/requirements.txt
-   ```
-3. On the Web tab, add a new web app, choose **Manual Configuration** and the same Python version. Set the virtualenv to `attendance`.
-4. Replace the contents of the WSGI configuration file with this, using your own username:
-
-   ```python
-   import os, sys
-   os.environ["BASE_URL"] = "https://YOURNAME.pythonanywhere.com"
-   sys.path.insert(0, "/home/YOURNAME/attendance-web")
-   from app import create_app
-   application = create_app()
-   ```
-5. Reload the web app and open the https address. The setup code is in `attendance-web/data/setup_code.txt`.
 
 ## What stops cheating, and what does not
 
@@ -89,13 +88,20 @@ PythonAnywhere has a free plan that keeps the database file. It allows one web a
 
 | Name | Default | Meaning |
 |---|---|---|
-| `BASE_URL` | the address you opened | Public https address used in the QR code |
-| `PORT` | 8000 | Port |
+| `MONGODB_URI` | none, required | MongoDB Atlas link |
+| `SETUP_CODE` | none, required on Vercel | Needed once to create the admin |
+| `BASE_URL` | the site's Vercel address | Public https address used in the QR code |
 | `APP_TZ` | Asia/Kolkata | Time zone |
-| `DATA_DIR` | `data` | Where the database is kept |
+| `SECRET_KEY` | made once and kept in the database | Signs logins and QR codes |
 
-Back up the `data` folder. It holds all attendance and the site's secret key, so never share or upload it to GitHub.
+Never put `MONGODB_URI` in the code or on GitHub. Anyone who has it can read and change all attendance.
+
+## Limits of the free plans
+
+Atlas Free allows 0.5 GB and 100 operations a second, and pauses after 30 days without use. If a very large batch scans in the same second, some students may wait a few seconds.
 
 ## Tests
 
-`pip install pytest`, then `python -m pytest`
+The tests need a MongoDB server. They make a new database for each test and remove it afterwards.
+
+`pip install pytest`, set `MONGODB_TEST_URI`, then `python -m pytest`

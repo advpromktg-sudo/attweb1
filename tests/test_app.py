@@ -1,22 +1,32 @@
+"""Needs a MongoDB server. Set MONGODB_TEST_URI, or run one on this computer."""
 import io
+import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from pymongo import MongoClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as appmod
 
+URI = os.environ.get("MONGODB_TEST_URI", "mongodb://127.0.0.1:27017")
 LAT, LNG = 13.0105, 80.2354
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
-    monkeypatch.delenv("BASE_URL", raising=False)
-    return appmod.create_app(tmp_path)
+def site(monkeypatch):
+    for name in ("BASE_URL", "SETUP_CODE", "SECRET_KEY", "VERCEL", "VERCEL_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    db = "attendance_test_" + secrets.token_hex(6)      # a new database for each test, removed after it
+    site = appmod.create_app(URI, db)
+    site.prepare()
+    yield site
+    MongoClient(URI).drop_database(db)
 
 
 def csrf(c, path):
@@ -240,3 +250,65 @@ def test_https_link_behind_proxy(site, teacher):
     c.post("/login", data=dict(csrf=token, password="longpass1"), **proxy)
     link = c.get("/class/1/live", **proxy).json["link"]
     assert link.startswith("https://abc.trycloudflare.com/a/1?t=")
+
+
+def test_removing_things_removes_their_marks(site, teacher):
+    for student in (1, 2):
+        c, t = scan(site, teacher)
+        assert mark(c, t, student=student).json["ok"]
+    post(teacher, "/students/1/delete", page="/batches/1")
+    assert set(teacher.get("/class/1/live").json["marks"]) == {"2"}
+    post(teacher, "/batches/1/delete", page="/batches/1")
+    assert teacher.get("/class/1").status_code == 404
+    assert teacher.get("/").status_code == 200
+
+
+def test_two_phones_at_once_give_one_mark(site, teacher):
+    from concurrent.futures import ThreadPoolExecutor
+    phones = [scan(site, teacher) for _ in range(8)]
+    with ThreadPoolExecutor(8) as pool:
+        codes = sorted(pool.map(lambda p: mark(*p).status_code, phones))
+    assert codes == [200] + [409] * 7
+
+
+def test_every_copy_of_the_site_shares_secrets_and_lockout(site, teacher, monkeypatch):
+    other = appmod.create_app(URI, dbname(site))
+    link = teacher.get("/class/1/live").json["link"]
+    page = other.test_client().get(link[link.index("/a/"):])
+    assert page.status_code == 200
+    for app in [site, other] * 4:
+        post(app.test_client(), "/login", password="no")
+    assert post(other.test_client(), "/login", password="longpass1").status_code == 429
+
+
+def dbname(site):
+    return next(c.cell_contents.name for c in site.prepare.__closure__ if isinstance(c.cell_contents, appmod.Store))
+
+
+@pytest.mark.parametrize("uri,hint", [
+    ("", "MONGODB_URI"), ("hello", "not valid"), ("mongodb://a:p@ss@h/x", "not valid"),
+    ("mongodb+srv://u:<db_password>@c.mongodb.net/", "placeholder"),
+])
+def test_wrong_database_link_explains_itself(monkeypatch, uri, hint):
+    monkeypatch.delenv("MONGODB_URI", raising=False)
+    r = appmod.create_app(uri).test_client().get("/")
+    assert r.status_code == 503 and hint in r.text
+
+
+def test_vercel_settings(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "my-att.vercel.app")
+    monkeypatch.delenv("BASE_URL", raising=False)
+    monkeypatch.delenv("SETUP_CODE", raising=False)
+    assert appmod.public_address() == "https://my-att.vercel.app"
+    db = "attendance_test_" + secrets.token_hex(6)
+    site = appmod.create_app(URI, db)
+    try:
+        c = site.test_client()
+        kw = {"base_url": "https://my-att.vercel.app"}
+        token = re.search(r'name="csrf" value="(\w+)"', c.get("/setup", **kw).text).group(1)
+        c.post("/setup", data=dict(csrf=token, code="", name="T", password="longpass1"), **kw)
+        assert c.get("/login", **kw).status_code == 302     # no SETUP_CODE set, so nobody can take the site
+    finally:
+        MongoClient(URI).drop_database(db)

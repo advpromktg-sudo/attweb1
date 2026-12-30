@@ -2,7 +2,7 @@
 {% block main %}
 {% set present = roster|selectattr('marked_at')|list|length %}
 <h1>{{ k.subject }}</h1>
-<p>{{ [k.batch, k.dept, k.section]|select|join(' ') }}, {{ k.room_name }}, {{ k.opened_at|local }}</p>
+<p>{{ k.batch }}, {{ k.room_name }}, {{ k.opened_at|local }}</p>
 {% if is_open and bad_link %}<p class="notice">Student phones cannot use this address. Phones share GPS only with an https site, so open this site through its https link. The README shows how.</p>{% endif %}
 <div class="live" id="live" data-url="{{ url_for('klass_live', kid=k.id) }}" data-open="{{ 1 if is_open else 0 }}">
   {% if is_open %}<div class="qr" id="qr" role="img" aria-label="Attendance QR code"></div>{% endif %}

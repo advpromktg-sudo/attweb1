@@ -25,7 +25,7 @@
   <thead><tr><th>Class</th><th>Batch</th><th>Started</th><th>Present</th></tr></thead>
   {% for k in recent %}<tr>
     <td><a href="{{ url_for('klass', kid=k.id) }}">{{ k.subject }}</a>{% if k.closes_at > now %} <strong class="ok">Open now</strong>{% endif %}</td>
-    <td>{{ k.batch }} {{ k.dept }} {{ k.section }}</td><td>{{ k.opened_at|local }}</td><td>{{ k.present }} of {{ k.total }}</td></tr>{% endfor %}
+    <td>{{ k.batch }}</td><td>{{ k.opened_at|local }}</td><td>{{ k.present }} of {{ k.total }}</td></tr>{% endfor %}
 </table></div>
 {% endif %}
 {% endblock %}

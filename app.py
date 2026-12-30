@@ -1,6 +1,7 @@
 """Attendance website: a rotating QR code plus a GPS check against the classroom.
 
-Run:  python app.py
+All data is in MongoDB. Set MONGODB_URI first. Run on a computer with: python app.py
+On Vercel, the variable "app" at the end of this file is the website.
 """
 import csv
 import hashlib
@@ -10,53 +11,111 @@ import math
 import os
 import re
 import secrets
-import sqlite3
+import threading
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import wraps
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import segno
+from markupsafe import escape
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
                    render_template, request, session, url_for)
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from pymongo import MongoClient, ReturnDocument, UpdateOne
+from pymongo.errors import (ConfigurationError, DuplicateKeyError, InvalidURI, OperationFailure,
+                            PyMongoError, ServerSelectionTimeoutError)
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-HERE = Path(__file__).resolve().parent
 QR_SECONDS = 15          # the QR code changes this often
 TICKET_SECONDS = 300     # time a student has to finish the page after scanning
 MIN_RANGE_M, MAX_RANGE_M = 10, 10000
 MAX_ACCURACY_M = 50      # a GPS fix vaguer than this is refused (see accuracy_limit)
 MIN_PASSWORD = 8
+LOCK_SECONDS = 900       # wrong passwords are counted for this long
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS teacher(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
-  pw TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS room(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, lat REAL NOT NULL, lng REAL NOT NULL,
-  radius INTEGER NOT NULL, created_by INTEGER REFERENCES teacher(id));
-CREATE TABLE IF NOT EXISTS batch(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_by INTEGER REFERENCES teacher(id));
-CREATE TABLE IF NOT EXISTS student(
-  id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batch(id) ON DELETE CASCADE,
-  roll TEXT NOT NULL, name TEXT NOT NULL, dept TEXT NOT NULL, section TEXT NOT NULL,
-  UNIQUE(batch_id, roll));
-CREATE TABLE IF NOT EXISTS klass(
-  id INTEGER PRIMARY KEY, teacher_id INTEGER NOT NULL REFERENCES teacher(id),
-  batch_id INTEGER NOT NULL REFERENCES batch(id) ON DELETE CASCADE,
-  subject TEXT NOT NULL, dept TEXT NOT NULL, section TEXT NOT NULL,
-  room_name TEXT NOT NULL, lat REAL NOT NULL, lng REAL NOT NULL, radius INTEGER NOT NULL,
-  opened_at INTEGER NOT NULL, closes_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS mark(
-  id INTEGER PRIMARY KEY, klass_id INTEGER NOT NULL REFERENCES klass(id) ON DELETE CASCADE,
-  student_id INTEGER NOT NULL REFERENCES student(id) ON DELETE CASCADE,
-  device TEXT, distance INTEGER, accuracy INTEGER, flag TEXT NOT NULL DEFAULT '',
-  marked_at INTEGER NOT NULL, UNIQUE(klass_id, student_id), UNIQUE(klass_id, device));
-"""
+BY_CLASS = [("dept", 1), ("section", 1), ("roll", 1)]
+
+
+class SetupNeeded(Exception):
+    """The database cannot be used yet. The message tells the owner what to do."""
+
+
+class Store:
+    """The MongoDB collections, opened on first use so a wrong setting shows a clear page."""
+
+    def __init__(self, uri, name=None):
+        self.uri, self.name, self.ready, self.lock = uri, name, False, threading.Lock()
+
+    def open(self):
+        with self.lock:
+            if self.ready:
+                return
+            if not self.uri:
+                raise SetupNeeded("The database link is missing. Add an environment variable named MONGODB_URI "
+                                  "with your MongoDB Atlas link. On Vercel, redeploy after adding it.")
+            if "<" in self.uri:
+                raise SetupNeeded("MONGODB_URI still has a placeholder such as <db_password>. Replace it, including "
+                                  "the < and >, with your database user's real password.")
+            try:
+                if not self.uri.startswith(("mongodb://", "mongodb+srv://")):
+                    raise InvalidURI("must start with mongodb+srv:// or mongodb://")
+                client = MongoClient(self.uri, serverSelectionTimeoutMS=8000, maxPoolSize=10)
+                db = client[self.name] if self.name else client.get_default_database("attendance")
+                self._prepare(db)
+            except (InvalidURI, ConfigurationError, ValueError) as e:
+                raise SetupNeeded("The MONGODB_URI link is not valid. Copy it again from Atlas: Connect, Drivers. "
+                                  "Special characters in the password, such as @ or #, must be URL encoded.") from e
+            except ServerSelectionTimeoutError as e:
+                raise SetupNeeded("The database did not answer. In Atlas, open Network Access and allow 0.0.0.0/0. "
+                                  "Also check that the cluster is not paused.") from e
+            except OperationFailure as e:
+                raise SetupNeeded("Atlas refused the login. Check the username and password inside MONGODB_URI, "
+                                  "and that the database user can read and write.") from e
+            self.ready = True
+
+    def _prepare(self, db):
+        self.db = db
+        for name in ("teacher", "room", "batch", "student", "klass", "mark", "fail", "meta", "counter"):
+            setattr(self, name, db[name])
+        self.teacher.create_index("email", unique=True)
+        self.room.create_index("name", unique=True)
+        self.batch.create_index("name", unique=True)
+        self.student.create_index([("batch_id", 1), ("roll", 1)], unique=True)
+        self.klass.create_index([("teacher_id", 1), ("opened_at", -1)])
+        self.klass.create_index("batch_id")
+        # A mark's _id is "class:student", so a student is counted once. This index allows a phone once.
+        self.mark.create_index([("klass_id", 1), ("device", 1)], unique=True,
+                               partialFilterExpression={"device": {"$type": "string"}})
+        self.mark.create_index("klass_id")
+        self.mark.create_index("student_id")
+        self.mark.create_index("device")
+        self.fail.create_index("key")
+        self.fail.create_index("at", expireAfterSeconds=LOCK_SECONDS)
+
+    def saved(self, name, make):
+        """A value made once and then shared by every copy of the site."""
+        self.meta.update_one({"_id": name}, {"$setOnInsert": {"value": make()}}, upsert=True)
+        return self.meta.find_one({"_id": name})["value"]
+
+    def new_ids(self, name, count=1):
+        last = self.counter.find_one_and_update({"_id": name}, {"$inc": {"n": count}}, upsert=True,
+                                                return_document=ReturnDocument.AFTER)["n"]
+        return range(last - count + 1, last + 1)
+
+    def add(self, kind, /, **doc):
+        doc["_id"] = self.new_ids(kind)[0]
+        getattr(self, kind).insert_one(doc)
+        return doc["_id"]
+
+
+def with_id(doc):
+    """Templates and routes use "id" for MongoDB's "_id"."""
+    if doc is not None:
+        doc["id"] = doc.pop("_id")
+    return doc
 
 
 def distance_m(lat1, lng1, lat2, lng2):
@@ -119,65 +178,67 @@ def parse_students(table):
     return rows, errors
 
 
-def create_app(data_dir=None):
-    data = Path(data_dir or os.environ.get("DATA_DIR") or HERE / "data")
-    data.mkdir(parents=True, exist_ok=True)
-    db_path = data / "attendance.db"
+def public_address():
+    """The https address for the QR code, when it is known in advance."""
+    if os.environ.get("BASE_URL"):
+        return os.environ["BASE_URL"].rstrip("/")
+    # Vercel gives every deployment its own private address. Students need the public one.
+    if os.environ.get("VERCEL_ENV") == "production" and os.environ.get("VERCEL_PROJECT_PRODUCTION_URL"):
+        return "https://" + os.environ["VERCEL_PROJECT_PRODUCTION_URL"]
+    return ""
 
-    def saved_secret(name, make):
-        path = data / name
-        if not path.exists():
-            path.write_text(make())
-            try:
-                path.chmod(0o600)
-            except OSError:
-                pass
-        return path.read_text().strip()
 
-    app = Flask(__name__)
-    base_url = os.environ.get("BASE_URL", "").rstrip("/")
+def create_app(uri=None, db_name=None):
+    store = Store(uri or os.environ.get("MONGODB_URI", "").strip(), db_name)
+    on_vercel = bool(os.environ.get("VERCEL"))
+    base_url = public_address()
+    app = Flask(__name__, static_folder="public/static", static_url_path="/static")
     app.config.update(
-        SECRET_KEY=os.environ.get("SECRET_KEY") or saved_secret("secret.key", lambda: secrets.token_hex(32)),
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SECURE=base_url.startswith("https://"),
+        SESSION_COOKIE_SECURE=on_vercel or base_url.startswith("https://"),
         MAX_CONTENT_LENGTH=2 * 1024 * 1024,
     )
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0)
     tz = ZoneInfo(os.environ.get("APP_TZ", "Asia/Kolkata"))
-    setup_code = saved_secret("setup_code.txt", lambda: secrets.token_hex(4))
-    app.config["SETUP_CODE"] = setup_code
-    tickets = URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="student-ticket")
-    failures = {}
     dummy_hash = generate_password_hash(secrets.token_hex(8))
 
-    with sqlite3.connect(db_path) as con:
-        con.executescript(SCHEMA)
-    con.close()
+    def prepare():
+        """Connect once, then load the secrets that every copy of the site shares."""
+        if app.config.get("SECRET_KEY"):
+            return
+        store.open()
+        code = os.environ.get("SETUP_CODE", "").strip()
+        if not code and not on_vercel:
+            code = store.saved("setup_code", lambda: secrets.token_hex(4))
+        app.config["SETUP_CODE"] = code
+        app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or store.saved(
+            "secret_key", lambda: secrets.token_hex(32))
+
+    app.prepare = prepare
+    inner = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0)
+
+    def checked(environ, start_response):
+        try:
+            prepare()
+        except (SetupNeeded, PyMongoError) as e:
+            print(f"Database problem: {type(e).__name__}: {e.__cause__ or e}", flush=True)
+            text = str(e) if isinstance(e, SetupNeeded) else "The database did not answer. Try again in a minute."
+            return Response("<!doctype html><meta name=viewport content='width=device-width'>"
+                            f"<title>Site not ready</title><h1>The site is not ready yet</h1><p>{escape(text)}</p>",
+                            503, mimetype="text/html")(environ, start_response)
+        return inner(environ, start_response)
+
+    app.wsgi_app = checked
 
     # ---------- helpers ----------
-    def db():
-        if "db" not in g:
-            g.db = sqlite3.connect(db_path, timeout=15)
-            g.db.row_factory = sqlite3.Row
-            g.db.execute("PRAGMA foreign_keys=ON")
-        return g.db
+    def tickets():
+        return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="student-ticket")
 
-    def rows(sql, *args):
-        return db().execute(sql, args).fetchall()
+    def find(name, _id):
+        return with_id(getattr(store, name).find_one({"_id": _id})) if _id is not None else None
 
-    def one(sql, *args):
-        return db().execute(sql, args).fetchone()
-
-    def run(sql, *args):
-        with db():
-            return db().execute(sql, args)
-
-    @app.teardown_appcontext
-    def close_db(_):
-        con = g.pop("db", None)
-        if con:
-            con.close()
+    def listed(cursor):
+        return [with_id(d) for d in cursor]
 
     def local(ts, fmt="%d %b %Y, %I:%M %p"):
         return datetime.fromtimestamp(ts, tz).strftime(fmt)
@@ -186,7 +247,11 @@ def create_app(data_dir=None):
 
     @app.before_request
     def load_user():
-        g.user = one("SELECT * FROM teacher WHERE id=?", session["uid"]) if "uid" in session else None
+        g.user = None
+        if request.endpoint in ("static", "student_page", "student_mark"):
+            pass                                        # these never need the teacher
+        elif "uid" in session:
+            g.user = find("teacher", session["uid"])
         # The student POST is protected by its signed ticket instead.
         if request.method == "POST" and request.endpoint != "student_mark":
             sent = request.form.get("csrf", "")
@@ -217,6 +282,14 @@ def create_app(data_dir=None):
     @app.errorhandler(413)
     def error(e):
         return render_template("message.html", title="That did not work", text=e.description), e.code
+
+    @app.errorhandler(PyMongoError)
+    def db_error(e):
+        print(f"Database problem: {type(e).__name__}: {e}", flush=True)
+        text = "The database did not answer. Try again in a minute."
+        if request.endpoint == "student_mark":
+            return jsonify(ok=False, text=text), 503
+        return render_template("message.html", title="That did not work", text=text), 503
 
     def teacher_only(view):
         @wraps(view)
@@ -249,41 +322,43 @@ def create_app(data_dir=None):
     # ---------- accounts ----------
     @app.route("/setup", methods=["GET", "POST"])
     def setup():
-        if one("SELECT 1 FROM teacher"):
+        if store.teacher.find_one({}, {"_id": 1}):
             return redirect(url_for("login"))
         if request.method == "POST":
             name, pw = field("name"), request.form.get("password", "")
             if throttled("setup"):
                 flash("Too many wrong tries. Wait 15 minutes.")
-            elif not hmac.compare_digest(field("code").encode(), setup_code.encode()):
+            elif not app.config["SETUP_CODE"]:
+                flash("Add an environment variable named SETUP_CODE in Vercel, redeploy, then use it here.")
+            elif not hmac.compare_digest(field("code").encode(), app.config["SETUP_CODE"].encode()):
                 failed("setup")
-                flash("The setup code is wrong. It is in data/setup_code.txt.")
+                flash("The setup code is wrong.")
             elif not name or len(pw) < MIN_PASSWORD:
                 flash(f"Enter a name and a password of at least {MIN_PASSWORD} characters.")
             else:
-                cur = run("INSERT INTO teacher(name,email,pw,is_admin) VALUES(?,'admin',?,1)",
-                          name, generate_password_hash(pw))
+                try:
+                    uid = store.add("teacher", name=name, email="admin", pw=generate_password_hash(pw), is_admin=True)
+                except DuplicateKeyError:
+                    return redirect(url_for("login"))
                 session.clear()
-                session["uid"] = cur.lastrowid
+                session["uid"] = uid
                 return redirect(url_for("home"))
         return render_template("setup.html")
 
+    # Wrong tries are kept in the database, because Vercel runs several copies of the site.
     def _key(who):
-        return (request.remote_addr, who)
+        return f"{request.remote_addr} {who}"
 
     def throttled(who):
-        recent = [t for t in failures.get(_key(who), []) if t > time.time() - 900]
-        failures[_key(who)] = recent
-        return len(recent) >= 8
+        since = datetime.now(timezone.utc) - timedelta(seconds=LOCK_SECONDS)
+        return store.fail.count_documents({"key": _key(who), "at": {"$gt": since}}, limit=8) >= 8
 
     def failed(who):
-        if len(failures) > 5000:
-            failures.clear()
-        failures.setdefault(_key(who), []).append(time.time())
+        store.fail.insert_one({"key": _key(who), "at": datetime.now(timezone.utc)})
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
-        if not one("SELECT 1 FROM teacher"):
+        if not store.teacher.find_one({}, {"_id": 1}):
             return redirect(url_for("setup"))
         if request.method == "POST":
             # No email means the admin, who logs in with the password alone.
@@ -291,8 +366,7 @@ def create_app(data_dir=None):
             if throttled(email):
                 flash("Too many wrong tries. Wait 15 minutes.")
                 return render_template("login.html", by_email=bool(email)), 429
-            row = (one("SELECT * FROM teacher WHERE email=?", email) if email
-                   else one("SELECT * FROM teacher WHERE is_admin=1 ORDER BY id"))
+            row = with_id(store.teacher.find_one({"email": email} if email else {"is_admin": True}))
             ok = check_password_hash(row["pw"] if row else dummy_hash, request.form.get("password", ""))
             if row and ok:
                 session.clear()
@@ -318,7 +392,7 @@ def create_app(data_dir=None):
                 flash(f"Use a password of at least {MIN_PASSWORD} characters.")
             elif action == "password":
                 if check_password_hash(g.user["pw"], request.form.get("current", "")):
-                    run("UPDATE teacher SET pw=? WHERE id=?", generate_password_hash(pw), g.user["id"])
+                    store.teacher.update_one({"_id": g.user["id"]}, {"$set": {"pw": generate_password_hash(pw)}})
                     flash("Password changed.")
                 else:
                     flash("Your current password is wrong.")
@@ -330,13 +404,12 @@ def create_app(data_dir=None):
                     flash("Enter the teacher's name and email.")
                 else:
                     try:
-                        run("INSERT INTO teacher(name,email,pw) VALUES(?,?,?)",
-                            name, email, generate_password_hash(pw))
+                        store.add("teacher", name=name, email=email, pw=generate_password_hash(pw), is_admin=False)
                         flash(f"{name} can now log in.")
-                    except sqlite3.IntegrityError:
+                    except DuplicateKeyError:
                         flash("That email already has an account.")
             return redirect(url_for("account"))
-        return render_template("account.html", teachers=rows("SELECT * FROM teacher ORDER BY name"))
+        return render_template("account.html", teachers=listed(store.teacher.find().sort("name", 1)))
 
     # ---------- classrooms ----------
     @app.route("/rooms", methods=["GET", "POST"])
@@ -351,19 +424,18 @@ def create_app(data_dir=None):
                 flash(f"Enter a name, a location and a range from {MIN_RANGE_M} to {MAX_RANGE_M} metres.")
             else:
                 try:
-                    run("INSERT INTO room(name,lat,lng,radius,created_by) VALUES(?,?,?,?,?)",
-                        name, lat, lng, int(radius), g.user["id"])
+                    store.add("room", name=name, lat=lat, lng=lng, radius=int(radius), created_by=g.user["id"])
                     flash(f"{name} saved.")
-                except sqlite3.IntegrityError:
+                except DuplicateKeyError:
                     flash("A classroom with that name already exists.")
             return redirect(url_for("rooms"))
-        return render_template("rooms.html", rooms=rows("SELECT * FROM room ORDER BY name"))
+        return render_template("rooms.html", rooms=listed(store.room.find().sort("name", 1)))
 
     @app.post("/rooms/<int:rid>/delete")
     @teacher_only
     def room_delete(rid):
-        owned(one("SELECT * FROM room WHERE id=?", rid))
-        run("DELETE FROM room WHERE id=?", rid)
+        owned(find("room", rid))
+        store.room.delete_one({"_id": rid})
         flash("Classroom removed. Past attendance is kept.")
         return redirect(url_for("rooms"))
 
@@ -377,17 +449,21 @@ def create_app(data_dir=None):
                 flash("Enter a batch name.")
                 return redirect(url_for("batches"))
             try:
-                cur = run("INSERT INTO batch(name,created_by) VALUES(?,?)", name, g.user["id"])
-            except sqlite3.IntegrityError:
+                bid = store.add("batch", name=name, created_by=g.user["id"])
+            except DuplicateKeyError:
                 flash("A batch with that name already exists.")
                 return redirect(url_for("batches"))
-            return redirect(url_for("batch", bid=cur.lastrowid))
-        return render_template("batches.html", batches=rows(
-            "SELECT b.*, count(s.id) n FROM batch b LEFT JOIN student s ON s.batch_id=b.id "
-            "GROUP BY b.id ORDER BY b.name"))
+            return redirect(url_for("batch", bid=bid))
+        sizes = batch_sizes()
+        return render_template("batches.html", batches=[
+            dict(b, n=sizes.get(b["id"], 0)) for b in listed(store.batch.find().sort("name", 1))])
+
+    def batch_sizes():
+        return {d["_id"]: d["n"] for d in store.student.aggregate(
+            [{"$group": {"_id": "$batch_id", "n": {"$sum": 1}}}])}
 
     def get_batch(bid):
-        return one("SELECT * FROM batch WHERE id=?", bid) or abort(404)
+        return find("batch", bid) or abort(404)
 
     @app.route("/batches/<int:bid>", methods=["GET", "POST"])
     @teacher_only
@@ -415,46 +491,51 @@ def create_app(data_dir=None):
                     flash(problem)
                     return redirect(url_for("batch", bid=bid))
             good, bad = parse_students(table)
-            with db():
-                db().executemany(
-                    "INSERT INTO student(batch_id,roll,name,dept,section) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(batch_id,roll) DO UPDATE SET name=excluded.name, "
-                    "dept=excluded.dept, section=excluded.section", [(bid, *r) for r in good])
+            if good:
+                ids = store.new_ids("student", len(good))
+                store.student.bulk_write([UpdateOne(
+                    {"batch_id": bid, "roll": roll},
+                    {"$set": {"name": name, "dept": dept, "section": section}, "$setOnInsert": {"_id": new_id}},
+                    upsert=True) for new_id, (roll, name, dept, section) in zip(ids, good)])
             flash(f"{len(good)} students saved.")
             if bad:
                 flash("These lines need roll no, name, dept and section: "
                       + ", ".join(map(str, bad[:20])))
             return redirect(url_for("batch", bid=bid))
-        return render_template("batch.html", b=b, students=rows(
-            "SELECT * FROM student WHERE batch_id=? ORDER BY dept,section,roll", bid))
+        return render_template("batch.html", b=b, students=students_of(bid))
 
     @app.post("/batches/<int:bid>/delete")
     @teacher_only
     def batch_delete(bid):
         owned(get_batch(bid))
-        run("DELETE FROM batch WHERE id=?", bid)
+        klasses = [k["_id"] for k in store.klass.find({"batch_id": bid}, {"_id": 1})]
+        store.mark.delete_many({"klass_id": {"$in": klasses}})
+        store.klass.delete_many({"batch_id": bid})
+        store.student.delete_many({"batch_id": bid})
+        store.batch.delete_one({"_id": bid})
         flash("Batch removed.")
         return redirect(url_for("batches"))
 
     @app.post("/students/<int:sid>/delete")
     @teacher_only
     def student_delete(sid):
-        s = one("SELECT * FROM student WHERE id=?", sid) or abort(404)
+        s = find("student", sid) or abort(404)
         owned(get_batch(s["batch_id"]))
-        run("DELETE FROM student WHERE id=?", sid)
+        store.mark.delete_many({"student_id": sid})
+        store.student.delete_one({"_id": sid})
         flash(f"{s['name']} removed.")
         return redirect(url_for("batch", bid=s["batch_id"]))
 
     # ---------- taking attendance ----------
-    IN_CLASS = ("s.batch_id=k.batch_id AND (k.dept='' OR s.dept=k.dept) "
-                "AND (k.section='' OR s.section=k.section)")
+    def students_of(bid):
+        return listed(store.student.find({"batch_id": bid}).sort(BY_CLASS))
 
     @app.route("/", methods=["GET", "POST"])
     @teacher_only
     def home():
         if request.method == "POST":
-            room = one("SELECT * FROM room WHERE id=?", request.form.get("room", type=int))
-            b = one("SELECT * FROM batch WHERE id=?", request.form.get("batch", type=int))
+            room = find("room", request.form.get("room", type=int))
+            b = find("batch", request.form.get("batch", type=int))
             minutes = number(request.form.get("minutes"), 1, 120)
             subject = field("subject")
             radius = number(request.form.get("radius") or (room and room["radius"]),
@@ -465,33 +546,36 @@ def create_app(data_dir=None):
             if radius is None:
                 flash(f"Enter a location range from {MIN_RANGE_M} to {MAX_RANGE_M} metres.")
                 return redirect(url_for("home"))
-            if not one("SELECT 1 FROM student WHERE batch_id=?", b["id"]):
+            if not store.student.find_one({"batch_id": b["id"]}, {"_id": 1}):
                 flash("That batch has no students yet. Add them under Batches.")
                 return redirect(url_for("home"))
             now = int(time.time())
-            # Empty dept and section mean the whole batch. Older classes may name one section.
-            cur = run("INSERT INTO klass(teacher_id,batch_id,subject,dept,section,room_name,lat,lng,radius,"
-                      "opened_at,closes_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                      g.user["id"], b["id"], subject, "", "", room["name"], room["lat"],
-                      room["lng"], int(radius), now, now + int(minutes * 60))
-            return redirect(url_for("klass", kid=cur.lastrowid))
-        recent = rows(
-            f"SELECT k.*, b.name batch, (SELECT count(*) FROM mark m WHERE m.klass_id=k.id) present, "
-            f"(SELECT count(*) FROM student s WHERE {IN_CLASS}) total FROM klass k "
-            f"JOIN batch b ON b.id=k.batch_id WHERE teacher_id=? ORDER BY opened_at DESC LIMIT 30",
-            g.user["id"])
-        return render_template("home.html", rooms=rows("SELECT * FROM room ORDER BY name"),
-                               batches=rows("SELECT * FROM batch ORDER BY name"),
-                               has_students=one("SELECT 1 FROM student"), recent=recent, now=time.time())
+            kid = store.add("klass", teacher_id=g.user["id"], batch_id=b["id"], batch=b["name"], subject=subject,
+                            room_name=room["name"], lat=room["lat"], lng=room["lng"], radius=int(radius),
+                            opened_at=now, closes_at=now + int(minutes * 60))
+            return redirect(url_for("klass", kid=kid))
+        recent = listed(store.klass.find({"teacher_id": g.user["id"]}).sort("opened_at", -1).limit(30))
+        present = {d["_id"]: d["n"] for d in store.mark.aggregate([
+            {"$match": {"klass_id": {"$in": [k["id"] for k in recent]}}},
+            {"$group": {"_id": "$klass_id", "n": {"$sum": 1}}}])}
+        sizes = batch_sizes()
+        for k in recent:
+            k.update(present=present.get(k["id"], 0), total=sizes.get(k["batch_id"], 0))
+        return render_template("home.html", rooms=listed(store.room.find().sort("name", 1)),
+                               batches=listed(store.batch.find().sort("name", 1)),
+                               has_students=bool(sizes), recent=recent, now=time.time())
 
     def my_klass(kid):
-        return one("SELECT k.*, b.name batch FROM klass k JOIN batch b ON b.id=k.batch_id "
-                   "WHERE k.id=? AND teacher_id=?", kid, g.user["id"]) or abort(404)
+        return with_id(store.klass.find_one({"_id": kid, "teacher_id": g.user["id"]})) or abort(404)
 
-    def roster(kid):
-        return rows(f"SELECT s.*, m.marked_at, m.distance, m.accuracy, m.flag, m.device FROM klass k "
-                    f"JOIN student s ON {IN_CLASS} LEFT JOIN mark m ON m.klass_id=k.id AND m.student_id=s.id "
-                    f"WHERE k.id=? ORDER BY s.dept, s.section, s.roll", kid)
+    def marks_of(kid):
+        return {m["student_id"]: m for m in store.mark.find({"klass_id": kid}, {"_id": 0})}
+
+    NOT_MARKED = {"marked_at": None, "distance": None, "accuracy": None, "flag": "", "device": None}
+
+    def roster(k):
+        marks = marks_of(k["id"])
+        return [{**s, **NOT_MARKED, **marks.get(s["id"], {})} for s in students_of(k["batch_id"])]
 
     def how(r):
         if not r["marked_at"]:
@@ -510,7 +594,7 @@ def create_app(data_dir=None):
         k = my_klass(kid)
         host = request.host.split(":")[0]
         bad_link = not base_url and (host in ("localhost", "127.0.0.1") or not request.is_secure)
-        return render_template("klass.html", k=k, roster=roster(kid), how=how,
+        return render_template("klass.html", k=k, roster=roster(k), how=how,
                                is_open=k["closes_at"] > time.time(), bad_link=bad_link)
 
     @app.get("/class/<int:kid>/live")
@@ -518,8 +602,8 @@ def create_app(data_dir=None):
     def klass_live(kid):
         k, now = my_klass(kid), time.time()
         out = {"left": max(0, int(k["closes_at"] - now)), "marks": {
-            r["id"]: {"at": local(r["marked_at"], "%I:%M %p"), "how": how(r), "flag": r["flag"]}
-            for r in roster(kid) if r["marked_at"]}}
+            sid: {"at": local(m["marked_at"], "%I:%M %p"), "how": how(m), "flag": m["flag"]}
+            for sid, m in marks_of(kid).items()}}
         if out["left"]:
             link = (base_url or request.url_root.rstrip("/")) + url_for(
                 "student_page", kid=kid, t=qr_token(k, int(now // QR_SECONDS)))
@@ -532,7 +616,7 @@ def create_app(data_dir=None):
     def klass_time(kid):
         k, now = my_klass(kid), int(time.time())
         closes = now if request.form.get("action") == "close" else max(now, k["closes_at"]) + 300
-        run("UPDATE klass SET closes_at=? WHERE id=?", closes, kid)
+        store.klass.update_one({"_id": kid}, {"$set": {"closes_at": closes}})
         return redirect(url_for("klass", kid=kid))
 
     @app.post("/class/<int:kid>/range")
@@ -543,28 +627,29 @@ def create_app(data_dir=None):
         if radius is None:
             flash(f"Enter a location range from {MIN_RANGE_M} to {MAX_RANGE_M} metres.")
         else:
-            run("UPDATE klass SET radius=? WHERE id=?", int(radius), kid)
+            store.klass.update_one({"_id": kid}, {"$set": {"radius": int(radius)}})
             flash(f"New QR code ready. Students must be within {int(radius)} m.")
         return redirect(url_for("klass", kid=kid))
 
     @app.post("/class/<int:kid>/toggle/<int:sid>")
     @teacher_only
     def klass_toggle(kid, sid):
-        my_klass(kid)
-        if sid not in {r["id"] for r in roster(kid)}:
+        k = my_klass(kid)
+        if not store.student.find_one({"_id": sid, "batch_id": k["batch_id"]}, {"_id": 1}):
             abort(404)
         if request.form.get("to") == "present":
-            run("INSERT OR IGNORE INTO mark(klass_id,student_id,marked_at) VALUES(?,?,?)",
-                kid, sid, int(time.time()))
+            store.mark.update_one({"_id": f"{kid}:{sid}"}, {"$setOnInsert": {
+                **NOT_MARKED, "klass_id": kid, "student_id": sid, "marked_at": int(time.time())}}, upsert=True)
         else:
-            run("DELETE FROM mark WHERE klass_id=? AND student_id=?", kid, sid)
+            store.mark.delete_one({"_id": f"{kid}:{sid}"})
         return redirect(url_for("klass", kid=kid) + f"#s{sid}")
 
     @app.post("/class/<int:kid>/delete")
     @teacher_only
     def klass_delete(kid):
         my_klass(kid)
-        run("DELETE FROM klass WHERE id=?", kid)
+        store.mark.delete_many({"klass_id": kid})
+        store.klass.delete_one({"_id": kid})
         flash("Class removed.")
         return redirect(url_for("home"))
 
@@ -586,33 +671,30 @@ def create_app(data_dir=None):
                         [[r["roll"], r["name"], r["dept"], r["section"],
                           "Present" if r["marked_at"] else "Absent",
                           local(r["marked_at"]) if r["marked_at"] else "", how(r), r["flag"] or ""]
-                         for r in roster(kid)])
+                         for r in roster(k)])
 
     @app.get("/batches/<int:bid>/report")
     @teacher_only
     def report(bid):
         b, subject = get_batch(bid), request.args.get("subject", "")
-        data = rows(
-            f"SELECT s.*, count(k.id) held, count(m.id) present FROM student s "
-            f"LEFT JOIN klass k ON {IN_CLASS} AND k.teacher_id=? AND (?='' OR k.subject=?) "
-            f"LEFT JOIN mark m ON m.klass_id=k.id AND m.student_id=s.id "
-            f"WHERE s.batch_id=? GROUP BY s.id ORDER BY s.dept, s.section, s.roll",
-            g.user["id"], subject, subject, bid)
+        mine = {"batch_id": bid, "teacher_id": g.user["id"]}
+        held = [k["_id"] for k in store.klass.find({**mine, **({"subject": subject} if subject else {})}, {"_id": 1})]
+        present = {d["_id"]: d["n"] for d in store.mark.aggregate([
+            {"$match": {"klass_id": {"$in": held}}}, {"$group": {"_id": "$student_id", "n": {"$sum": 1}}}])}
+        data = [dict(s, held=len(held), present=present.get(s["id"], 0)) for s in students_of(bid)]
         lines = [dict(r, pct=round(100 * r["present"] / r["held"]) if r["held"] else None) for r in data]
         if request.args.get("format") == "csv":
             return csv_file(f"{b['name']}_{subject or 'all'}_report",
                             ["Roll no", "Name", "Dept", "Section", "Classes held", "Present", "Percent"],
                             [[r["roll"], r["name"], r["dept"], r["section"], r["held"], r["present"],
                               "" if r["pct"] is None else r["pct"]] for r in lines])
-        subjects = [r["subject"] for r in rows(
-            "SELECT DISTINCT subject FROM klass WHERE batch_id=? AND teacher_id=? ORDER BY subject",
-            bid, g.user["id"])]
+        subjects = sorted(store.klass.distinct("subject", mine))
         return render_template("report.html", b=b, lines=lines, subject=subject, subjects=subjects)
 
     # ---------- student side ----------
     @app.get("/a/<int:kid>")
     def student_page(kid):
-        k = one("SELECT * FROM klass WHERE id=?", kid)
+        k = find("klass", kid)
         window = int(time.time() // QR_SECONDS)
         token = request.args.get("t", "").encode()
         fresh = k and any(hmac.compare_digest(token, qr_token(k, w).encode()) for w in (window, window - 1))
@@ -623,12 +705,12 @@ def create_app(data_dir=None):
             return render_template("message.html", title="Attendance is closed",
                                    text="Ask your teacher to add you."), 410
         students = [{"id": r["id"], "name": r["name"], "roll": r["roll"], "dept": r["dept"],
-                     "section": r["section"]} for r in roster(kid)]
+                     "section": r["section"]} for r in students_of(k["batch_id"])]
         resp = app.make_response(render_template("student.html", k=k, students=students,
-                                                 ticket=tickets.dumps(kid)))
+                                                 ticket=tickets().dumps(kid)))
         if not valid_device(request.cookies.get("device")):
             resp.set_cookie("device", secrets.token_hex(16), max_age=400 * 86400, httponly=True,
-                            samesite="Lax", secure=request.is_secure or base_url.startswith("https://"))
+                            samesite="Lax", secure=request.is_secure or app.config["SESSION_COOKIE_SECURE"])
         return resp
 
     def valid_device(d):
@@ -643,17 +725,18 @@ def create_app(data_dir=None):
         if not isinstance(body, dict):
             return no("Something went wrong. Scan the QR code again.")
         try:
-            if tickets.loads(str(body.get("ticket", "")), max_age=TICKET_SECONDS) != kid:
+            if tickets().loads(str(body.get("ticket", "")), max_age=TICKET_SECONDS) != kid:
                 raise BadSignature("other class")
         except BadSignature:
             return no("You took too long. Scan the QR code again.", 410)
-        k = one("SELECT * FROM klass WHERE id=?", kid)
+        k = find("klass", kid)
         if not k or k["closes_at"] <= time.time():
             return no("Attendance is closed. Ask your teacher to add you.", 410)
         device = request.cookies.get("device")
         if not valid_device(device):
             return no("Turn on cookies in your browser, then scan the QR code again.")
-        student = next((r for r in roster(kid) if r["id"] == body.get("student")), None)
+        sid = body.get("student")
+        student = with_id(store.student.find_one({"_id": sid, "batch_id": k["batch_id"]})) if type(sid) is int else None
         if not student:
             return no("Choose your department, section and name.")
         lat, lng = number(body.get("lat"), -90, 90), number(body.get("lng"), -180, 180)
@@ -667,36 +750,45 @@ def create_app(data_dir=None):
         if away > k["radius"]:
             return no(f"You are about {round(away)} m from {k['room_name']}. "
                       f"The allowed range is {k['radius']} m. Your GPS is accurate to {round(acc)} m.", 403)
-        if student["marked_at"]:
-            if student["device"] == device:
+        # One query for everything this phone and this student did before.
+        past = list(store.mark.find({"$or": [{"device": device}, {"student_id": sid}]},
+                                    {"klass_id": 1, "student_id": 1, "device": 1}))
+        already = next((m for m in past if m["klass_id"] == kid and m["student_id"] == sid), None)
+        if already:
+            if already["device"] == device:
                 return jsonify(ok=True, text=f"{student['name']}, you were already marked present.")
             return no(f"{student['name']} is already marked present. If that was not you, "
                       "tell your teacher.", 409)
-        if one("SELECT 1 FROM mark WHERE klass_id=? AND device=?", kid, device):
+        if any(m["klass_id"] == kid and m["device"] == device for m in past):
             return no("This phone already marked another student in this class.", 409)
         flag = ""
-        if one("SELECT 1 FROM mark WHERE device=? AND student_id<>?", device, student["id"]):
+        phones = {m["device"] for m in past if m["student_id"] == sid and m["device"]}
+        if any(m["student_id"] != sid for m in past):
             flag = "Phone used by another student before"
-        elif (one("SELECT 1 FROM mark WHERE student_id=? AND device IS NOT NULL", student["id"])
-              and not one("SELECT 1 FROM mark WHERE student_id=? AND device=?", student["id"], device)):
+        elif phones and device not in phones:
             flag = "Different phone from last time"
         try:
-            run("INSERT INTO mark(klass_id,student_id,device,distance,accuracy,flag,marked_at) "
-                "VALUES(?,?,?,?,?,?,?)", kid, student["id"], device, round(away), round(acc),
-                flag, int(time.time()))
-        except sqlite3.IntegrityError:
+            store.mark.insert_one({"_id": f"{kid}:{sid}", "klass_id": kid, "student_id": sid, "device": device,
+                                   "distance": round(away), "accuracy": round(acc), "flag": flag,
+                                   "marked_at": int(time.time())})
+        except DuplicateKeyError:
             return no("Attendance was already recorded for this student or phone.", 409)
         return jsonify(ok=True, text=f"{student['name']}, you are marked present.")
 
     return app
 
 
+app = create_app()        # Vercel loads this
+
 if __name__ == "__main__":
     from waitress import serve
-    application = create_app()
+    try:
+        app.prepare()
+    except SetupNeeded as problem:
+        raise SystemExit(str(problem))
     port = int(os.environ.get("PORT", 8000))
     print(f"Open http://localhost:{port}")
-    print(f"Setup code for the first account: {application.config['SETUP_CODE']}")
+    print(f"Setup code for the first account: {app.config['SETUP_CODE']}")
     # Keep X-Forwarded-Proto so links are https behind a tunnel or host proxy.
-    serve(application, host=os.environ.get("HOST", "127.0.0.1"), port=port, threads=8,
+    serve(app, host=os.environ.get("HOST", "127.0.0.1"), port=port, threads=8,
           clear_untrusted_proxy_headers=False)
