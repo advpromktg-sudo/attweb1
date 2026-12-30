@@ -4,7 +4,6 @@
 <p>This account is the admin and can add other teachers. You will log in with the password only.</p>
 <form method="post" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label>Setup code <input name="code" autocomplete="off" required><small>The SETUP_CODE you set in Vercel. On your own computer it is printed when the site starts.</small></label>
   <label>Your name <input name="name" autocomplete="name" required></label>
   <label>Password <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
   <button>Create account</button>

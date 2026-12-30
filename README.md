@@ -26,22 +26,21 @@ npx vercel@latest
 
 Accept the suggested answers. The first deployment shows "The site is not ready yet", which is expected.
 
-In the Vercel dashboard open the project, then **Settings, Environment Variables**, and add these for Production:
+In the Vercel dashboard open the project, then **Settings, Environment Variables**, and add this for Production:
 
 | Name | Value |
 |---|---|
 | `MONGODB_URI` | The link from step 1 |
-| `SETUP_CODE` | Any long secret word. You type it once to create the admin. |
 
-Deploy again so that the site sees them:
+Deploy again so that the site sees it:
 
 ```powershell
 npx vercel@latest --prod
 ```
 
-Open the `https://YOUR-PROJECT.vercel.app` address and create the admin with your setup code. The admin logs in with the password only, so choose a long one.
+Open the `https://YOUR-PROJECT.vercel.app` address **straight away** and create the admin. Until you do, anyone who opens the site can create it. After that, the page is closed. The admin logs in with the password only, so choose a long one.
 
-Instead of the commands, you can put this folder in a **private** GitHub repository and import it at https://vercel.com/new. Add the two variables on that page before you press Deploy.
+Instead of the commands, you can put this folder in a **private** GitHub repository and import it at https://vercel.com/new. Add the variable on that page before you press Deploy.
 
 ### If something is wrong
 
@@ -65,7 +64,7 @@ venv\Scripts\python app.py
 
 Linux: use `python3 -m venv venv`, `venv/bin/python` and `export MONGODB_URI='your Atlas link'`.
 
-It prints the address and, if you did not set `SETUP_CODE`, a setup code. This uses the same data as the online site if the link is the same. Phones share GPS only with an https site, so test phones on the Vercel address.
+It prints the address. This uses the same data as the online site if the link is the same. Phones share GPS only with an https site, so test phones on the Vercel address.
 
 ## 4. Use it
 
@@ -89,7 +88,6 @@ It prints the address and, if you did not set `SETUP_CODE`, a setup code. This u
 | Name | Default | Meaning |
 |---|---|---|
 | `MONGODB_URI` | none, required | MongoDB Atlas link |
-| `SETUP_CODE` | none, required on Vercel | Needed once to create the admin |
 | `BASE_URL` | the site's Vercel address | Public https address used in the QR code |
 | `APP_TZ` | Asia/Kolkata | Time zone |
 | `SECRET_KEY` | made once and kept in the database | Signs logins and QR codes |

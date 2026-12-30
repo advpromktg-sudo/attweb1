@@ -207,10 +207,6 @@ def create_app(uri=None, db_name=None):
         if app.config.get("SECRET_KEY"):
             return
         store.open()
-        code = os.environ.get("SETUP_CODE", "").strip()
-        if not code and not on_vercel:
-            code = store.saved("setup_code", lambda: secrets.token_hex(4))
-        app.config["SETUP_CODE"] = code
         app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or store.saved(
             "secret_key", lambda: secrets.token_hex(32))
 
@@ -322,18 +318,12 @@ def create_app(uri=None, db_name=None):
     # ---------- accounts ----------
     @app.route("/setup", methods=["GET", "POST"])
     def setup():
+        # Open to anyone until the first account exists, then closed for good.
         if store.teacher.find_one({}, {"_id": 1}):
             return redirect(url_for("login"))
         if request.method == "POST":
             name, pw = field("name"), request.form.get("password", "")
-            if throttled("setup"):
-                flash("Too many wrong tries. Wait 15 minutes.")
-            elif not app.config["SETUP_CODE"]:
-                flash("Add an environment variable named SETUP_CODE in Vercel, redeploy, then use it here.")
-            elif not hmac.compare_digest(field("code").encode(), app.config["SETUP_CODE"].encode()):
-                failed("setup")
-                flash("The setup code is wrong.")
-            elif not name or len(pw) < MIN_PASSWORD:
+            if not name or len(pw) < MIN_PASSWORD:
                 flash(f"Enter a name and a password of at least {MIN_PASSWORD} characters.")
             else:
                 try:
@@ -788,7 +778,6 @@ if __name__ == "__main__":
         raise SystemExit(str(problem))
     port = int(os.environ.get("PORT", 8000))
     print(f"Open http://localhost:{port}")
-    print(f"Setup code for the first account: {app.config['SETUP_CODE']}")
     # Keep X-Forwarded-Proto so links are https behind a tunnel or host proxy.
     serve(app, host=os.environ.get("HOST", "127.0.0.1"), port=port, threads=8,
           clear_untrusted_proxy_headers=False)

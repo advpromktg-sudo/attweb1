@@ -20,7 +20,7 @@ LAT, LNG = 13.0105, 80.2354
 
 @pytest.fixture
 def site(monkeypatch):
-    for name in ("BASE_URL", "SETUP_CODE", "SECRET_KEY", "VERCEL", "VERCEL_ENV"):
+    for name in ("BASE_URL", "SECRET_KEY", "VERCEL", "VERCEL_ENV"):
         monkeypatch.delenv(name, raising=False)
     db = "attendance_test_" + secrets.token_hex(6)      # a new database for each test, removed after it
     site = appmod.create_app(URI, db)
@@ -40,7 +40,7 @@ def post(c, path, page=None, **data):
 @pytest.fixture
 def teacher(site):
     c = site.test_client()
-    r = post(c, "/setup", code=site.config["SETUP_CODE"], name="T", password="longpass1")
+    r = post(c, "/setup", name="T", password="longpass1")
     assert r.status_code == 302
     post(c, "/rooms", name="R1", lat=LAT, lng=LNG, radius=40)
     post(c, "/batches", name="2024")
@@ -232,11 +232,17 @@ def test_access(site, teacher):
     assert post(u, "/account", action="add", name="V", email="v@x.in", password="longpass3").status_code == 403
 
 
-def test_setup_code_and_login_limit(site):
+def test_first_account_and_login_limit(site):
     c = site.test_client()
-    post(c, "/setup", code="bad", name="T", password="longpass1")
-    assert c.get("/login").status_code == 302          # still no account
-    post(c, "/setup", code=site.config["SETUP_CODE"], name="T", password="longpass1")
+    assert c.get("/login").location == "/setup"
+    post(c, "/setup", name="T", password="short")
+    assert c.get("/login").location == "/setup"         # still no account
+    late = site.test_client()
+    token = csrf(late, "/setup")
+    post(c, "/setup", name="T", password="longpass1")
+    assert late.get("/setup").location == "/login"      # closed after the first account
+    late.post("/setup", data=dict(csrf=token, name="X", password="longpass9"))
+    assert late.get("/").location == "/login"
     d = site.test_client()
     for _ in range(8):
         post(d, "/login", password="no")
@@ -296,19 +302,7 @@ def test_wrong_database_link_explains_itself(monkeypatch, uri, hint):
 
 
 def test_vercel_settings(monkeypatch):
-    monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_ENV", "production")
     monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "my-att.vercel.app")
     monkeypatch.delenv("BASE_URL", raising=False)
-    monkeypatch.delenv("SETUP_CODE", raising=False)
     assert appmod.public_address() == "https://my-att.vercel.app"
-    db = "attendance_test_" + secrets.token_hex(6)
-    site = appmod.create_app(URI, db)
-    try:
-        c = site.test_client()
-        kw = {"base_url": "https://my-att.vercel.app"}
-        token = re.search(r'name="csrf" value="(\w+)"', c.get("/setup", **kw).text).group(1)
-        c.post("/setup", data=dict(csrf=token, code="", name="T", password="longpass1"), **kw)
-        assert c.get("/login", **kw).status_code == 302     # no SETUP_CODE set, so nobody can take the site
-    finally:
-        MongoClient(URI).drop_database(db)
