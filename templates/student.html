@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Mark attendance{% endblock %}{% block body %}narrow{% endblock %}
+{% block main %}
+<div id="student" data-url="{{ url_for('student_mark', kid=k.id) }}" data-ticket="{{ ticket }}">
+  <h1>{{ k.subject }}</h1>
+  <p>{{ k.room_name }}</p>
+  <form class="stack" id="mark">
+    <label>Department <select id="dept" required></select></label>
+    <label>Section <select id="section" required></select></label>
+    <label>Name <select id="name" required></select></label>
+    <button>Mark me present</button>
+    <p class="hint">Your phone will ask to share your location. Tap Allow. Your distance from the classroom is saved, not your exact position.</p>
+  </form>
+  <p class="result" id="result" role="status" hidden></p>
+</div>
+<script type="application/json" id="students">{{ students|tojson }}</script>
+{% endblock %}

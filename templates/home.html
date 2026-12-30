@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% block title %}Classes{% endblock %}
+{% block main %}
+<h1>Take attendance</h1>
+{% if not rooms or not has_students %}
+<p>Two things are needed before the first class:</p>
+<ol>
+  <li>{% if rooms %}Classroom saved{% else %}<a href="{{ url_for('rooms') }}">Save a classroom location</a>{% endif %}</li>
+  <li>{% if has_students %}Students added{% else %}<a href="{{ url_for('batches') }}">Create a batch and add students</a>{% endif %}</li>
+</ol>
+{% else %}
+<form method="post" class="grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Batch <select name="batch">{% for b in batches %}<option value="{{ b.id }}">{{ b.name }}</option>{% endfor %}</select></label>
+  <label>Subject <input name="subject" placeholder="Computer Networks" required></label>
+  <label>Classroom <select name="room" id="room">{% for r in rooms %}<option value="{{ r.id }}" data-radius="{{ r.radius }}">{{ r.name }}</option>{% endfor %}</select></label>
+  <label>Open for (minutes) <input name="minutes" type="number" min="1" max="120" value="10" required></label>
+  <label>Location range (metres) <input name="radius" id="radius" type="number" min="10" max="10000" value="{{ rooms[0].radius }}" required></label>
+  <button>Start and show QR code</button>
+</form>
+<p class="hint">Every student in the batch scans the same QR code, then chooses their department, section and name.</p>
+{% endif %}
+{% if recent %}
+<h2>Recent classes</h2>
+<div class="scroll"><table>
+  <thead><tr><th>Class</th><th>Batch</th><th>Started</th><th>Present</th></tr></thead>
+  {% for k in recent %}<tr>
+    <td><a href="{{ url_for('klass', kid=k.id) }}">{{ k.subject }}</a>{% if k.closes_at > now %} <strong class="ok">Open now</strong>{% endif %}</td>
+    <td>{{ k.batch }} {{ k.dept }} {{ k.section }}</td><td>{{ k.opened_at|local }}</td><td>{{ k.present }} of {{ k.total }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

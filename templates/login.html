@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}Teacher login{% endblock %}{% block body %}narrow{% endblock %}
+{% block main %}
+<h1>{{ 'Teacher login' if by_email else 'Admin login' }}</h1>
+<form method="post" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if by_email %}<label>Email <input name="email" type="email" autocomplete="username" required></label>{% endif %}
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button>Log in</button>
+</form>
+<p>{% if by_email %}<a href="{{ url_for('login') }}">Log in as admin</a>{% else %}<a href="{{ url_for('login', teacher=1) }}">Log in as another teacher</a>{% endif %}</p>
+<p class="hint">Students do not log in. Scan the QR code in your classroom.</p>
+{% endblock %}
