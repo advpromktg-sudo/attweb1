@@ -1,29 +1,44 @@
 {% extends "base.html" %}{% block title %}{{ b.name }}{% endblock %}
 {% block main %}
 {% set can_edit = user.is_admin or b.created_by == user.id %}
-<h1>{{ b.name }}</h1>
-<p><a href="{{ url_for('report', bid=b.id) }}">Attendance report</a></p>
-<div class="cols">
-<section>
-  <h2>Add students</h2>
-  <form method="post" class="stack" enctype="multipart/form-data">
+<p class="back"><a href="{{ url_for('batches') }}">Batches</a></p>
+<div class="top"><h1>{{ b.name }}</h1><a class="button big" href="{{ url_for('take', bid=b.id) }}">Take attendance</a></div>
+{% for k in running %}<p class="notice live-now">Attendance for {{ k.subject }} is open now. <a href="{{ url_for('klass', kid=k.id) }}">Show the QR code</a></p>{% endfor %}
+<dl class="facts">
+  <div><dt>College</dt><dd>{{ b.college or 'Not set' }}</dd></div>
+  <div><dt>Year of passing</dt><dd>{{ b.yop or 'Not set' }}</dd></div>
+  <div><dt>Students</dt><dd>{{ students|length }}</dd></div>
+  <div><dt>Created</dt><dd>{{ b.created_at|local('%d %b %Y') if b.created_at else 'Not saved' }}</dd></div>
+  <div><dt>Past classes</dt><dd><a href="{{ url_for('report', bid=b.id) }}">Attendance report</a></dd></div>
+</dl>
+<div class="top"><h2>Students</h2><button class="{{ 'second' if students }}" data-open="add">Add student</button></div>
+{% if students %}<div class="sheet"><table class="people">
+  <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th><span class="hide">Delete</span></th></tr></thead>
+  {% for s in students %}<tr><td>{{ s.roll }}</td><td class="who">{{ s.name }}</td><td>{{ s.dept }}</td><td>{{ s.section }}</td>
+  <td class="act">{% if can_edit %}<form method="post" action="{{ url_for('student_delete', sid=s.id) }}" data-confirm="Delete {{ s.name }} ({{ s.roll }}) and their attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger" aria-label="Delete {{ s.name }}">Delete</button></form>{% endif %}</td></tr>{% endfor %}
+</table></div>{% else %}<p class="blank">No students yet. Add them one by one or upload a file, then you can take attendance.</p>{% endif %}
+{% if can_edit %}<form class="end" method="post" action="{{ url_for('batch_delete', bid=b.id) }}" data-confirm="Delete {{ b.name }}, its students and all its attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Delete this batch</button></form>{% endif %}
+
+<dialog id="add" aria-labelledby="add-title">
+  <div class="top"><h2 id="add-title">Add student</h2><button type="button" class="quiet" data-close>Close</button></div>
+  <form method="post" action="{{ url_for('students_add', bid=b.id) }}" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>One student per line: roll no, name, dept, section
-      <textarea name="students" rows="8" placeholder="24CS001, Anitha K, CSE, A&#10;24CS002, Bala M, CSE, A"></textarea>
-      <small>You can paste the four columns straight from Excel. A roll no that already exists is updated.</small></label>
-    <label>Or upload an Excel (.xlsx) or CSV file <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
-      <small>The first four columns must be roll no, name, dept and section.</small></label>
-    <button>Save students</button>
+    <label>Roll no <input name="roll" maxlength="80" autocomplete="off" required></label>
+    <label>Name <input name="name" maxlength="80" autocomplete="off" required></label>
+    <div class="pair">
+      <label>Department <input name="dept" maxlength="80" required></label>
+      <label>Section <input name="section" maxlength="80" required></label>
+    </div>
+    <button>Add student</button>
   </form>
-</section>
-<section>
-  <h2>{{ students|length }} students</h2>
-  {% if students %}<div class="scroll"><table>
-    <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th></th></tr></thead>
-    {% for s in students %}<tr><td>{{ s.roll }}</td><td>{{ s.name }}</td><td>{{ s.dept }}</td><td>{{ s.section }}</td>
-    <td>{% if can_edit %}<form method="post" action="{{ url_for('student_delete', sid=s.id) }}" data-confirm="Remove {{ s.name }} and all their attendance?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet">Remove</button></form>{% endif %}</td></tr>{% endfor %}
-  </table></div>{% endif %}
-  {% if can_edit %}<form method="post" action="{{ url_for('batch_delete', bid=b.id) }}" data-confirm="Remove this batch, its students and all attendance taken for it? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Remove this batch</button></form>{% endif %}
-</section>
-</div>
+  <details>
+    <summary>Upload many students from a file</summary>
+    <form method="post" action="{{ url_for('students_add', bid=b.id) }}" class="stack" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Excel or CSV file <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required><small>If a roll no is already in the batch, that student is updated.</small></label>
+      {% include "format.html" %}
+      <button class="second">Upload students</button>
+    </form>
+  </details>
+</dialog>
 {% endblock %}

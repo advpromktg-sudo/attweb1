@@ -1,14 +1,15 @@
-{% extends "base.html" %}{% block title %}Mark attendance{% endblock %}{% block body %}narrow{% endblock %}
+{% extends "base.html" %}{% block title %}Mark attendance{% endblock %}
 {% block main %}
 <div id="student" data-url="{{ url_for('student_mark', kid=k.id) }}" data-ticket="{{ ticket }}">
   <h1>{{ k.subject }}</h1>
-  <p>{{ k.room_name }}</p>
-  <form class="stack" id="mark">
+  <p>{{ k.batch }}</p>
+  <form class="stack panel" id="mark">
     <label>Department <select id="dept" required></select></label>
     <label>Section <select id="section" required></select></label>
     <label>Name <select id="name" required></select></label>
-    <button>Mark me present</button>
-    <p class="hint">Your phone will ask to share your location. Tap Allow. Your distance from the classroom is saved, not your exact position.</p>
+    <p class="place-line" id="where" role="status">Finding your location…</p>
+    <button class="big">Mark me present</button>
+    <p class="hint">Tap Allow when your phone asks for your location. Your distance from the classroom is saved, not your exact position.</p>
   </form>
   <p class="result" id="result" role="status" hidden></p>
 </div>

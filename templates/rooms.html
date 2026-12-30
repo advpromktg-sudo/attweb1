@@ -1,34 +1,25 @@
 {% extends "base.html" %}{% block title %}Classrooms{% endblock %}
 {% block main %}
 <h1>Classrooms</h1>
+<p>Save a room once from your phone, then choose it when you take attendance from a laptop.</p>
 <div class="cols">
-<section>
+<form method="post" class="stack panel">
   <h2>Add a classroom</h2>
-  <p>Stand in the middle of the room with your phone and tap the button. Keep still for about 20 seconds while it takes several GPS readings. A laptop often gives a wrong location.</p>
-  <form method="post" class="stack">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Name <input name="name" placeholder="Block A, Room 204" required></label>
-    <button type="button" class="second" id="locate">Use my current location</button>
-    <p class="hint" id="locate-status" role="status"></p>
-    <div class="pair">
-      <label>Latitude <input name="lat" id="lat" inputmode="text" required></label>
-      <label>Longitude <input name="lng" id="lng" inputmode="text" required></label>
-    </div>
-    <p class="hint">Or right-click your building in Google Maps on a computer, click the numbers to copy them, and paste them into Latitude.</p>
-    <label>Usual location range (metres) <input name="radius" type="number" min="10" max="10000" value="40" required>
-      <small>40 suits most rooms. Indoor GPS is often off by 10 to 30 m, so avoid going much lower. You can change it for each class.</small></label>
-    <button>Save classroom</button>
-  </form>
-</section>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Name <input name="name" placeholder="Block A, Room 204" maxlength="80" required></label>
+  {% include "place.html" %}
+  <label>Usual location range (metres) <input name="radius" type="number" min="10" max="10000" value="40" required>
+    <small>40 suits most rooms. You can change it for each class.</small></label>
+  <button>Save classroom</button>
+</form>
 <section>
   <h2>Saved classrooms</h2>
-  {% if rooms %}<div class="scroll"><table>
-    <thead><tr><th>Name</th><th>Location</th><th>Range</th><th></th></tr></thead>
-    {% for r in rooms %}<tr><td>{{ r.name }}</td>
-      <td><a href="https://www.google.com/maps?q={{ r.lat }},{{ r.lng }}" target="_blank" rel="noopener">View on map</a></td>
-      <td>{{ r.radius }} m</td>
-      <td>{% if user.is_admin or r.created_by == user.id %}<form method="post" action="{{ url_for('room_delete', rid=r.id) }}" data-confirm="Remove {{ r.name }}?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet">Remove</button></form>{% endif %}</td></tr>{% endfor %}
-  </table></div>{% else %}<p class="hint">No classrooms yet.</p>{% endif %}
+  {% if rooms %}<div class="sheet"><table>
+    <thead><tr><th>Name</th><th>Range</th><th>Location</th><th><span class="hide">Delete</span></th></tr></thead>
+    {% for r in rooms %}<tr><td>{{ r.name }}</td><td>{{ r.radius }} m</td>
+      <td><a href="https://www.google.com/maps?q={{ r.lat }},{{ r.lng }}" target="_blank" rel="noopener">Map</a></td>
+      <td class="act">{% if user.is_admin or r.created_by == user.id %}<form method="post" action="{{ url_for('room_delete', rid=r.id) }}" data-confirm="Delete {{ r.name }}?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Delete</button></form>{% endif %}</td></tr>{% endfor %}
+  </table></div>{% else %}<p class="blank">No classrooms saved yet.</p>{% endif %}
 </section>
 </div>
 {% endblock %}

@@ -1,37 +1,44 @@
 {% extends "base.html" %}{% block title %}{{ k.subject }}{% endblock %}
 {% block main %}
 {% set present = roster|selectattr('marked_at')|list|length %}
+<p class="back"><a href="{{ url_for('batch', bid=k.batch_id) }}">{{ k.batch }}</a></p>
 <h1>{{ k.subject }}</h1>
-<p>{{ k.batch }}, {{ k.room_name }}, {{ k.opened_at|local }}</p>
+<p class="hint">{{ k.opened_at|local }}</p>
 {% if is_open and bad_link %}<p class="notice">Student phones cannot use this address. Phones share GPS only with an https site, so open this site through its https link. The README shows how.</p>{% endif %}
 <div class="live" id="live" data-url="{{ url_for('klass_live', kid=k.id) }}" data-open="{{ 1 if is_open else 0 }}">
   {% if is_open %}<div class="qr" id="qr" role="img" aria-label="Attendance QR code"></div>{% endif %}
   <div>
     <p class="count"><span id="present">{{ present }}</span> of {{ roster|length }}<small>present</small></p>
     {% if is_open %}<p class="how">Turn on GPS, then scan this code with your phone camera.</p>
-    <p>Closes in <span id="left">…</span></p>
+    <p>Closes in <strong id="left">…</strong></p>
     <p class="notice" id="offline" hidden>Connection lost. Trying again.</p>{% else %}<p>Attendance is closed.</p>{% endif %}
-    {% if is_open %}<form method="post" class="inline" action="{{ url_for('klass_range', kid=k.id) }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label>Location range (metres) <input name="radius" type="number" min="10" max="10000" value="{{ k.radius }}" required></label>
-      <button>New QR with this range</button>
-    </form>{% endif %}
     <div class="actions">
       <form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="extend">{{ 'Add 5 minutes' if is_open else 'Open again for 5 minutes' }}</button></form>
       {% if is_open %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="close">Close now</button></form>{% endif %}
       <a class="button second" href="{{ url_for('klass_csv', kid=k.id) }}">Download CSV</a>
     </div>
+    {% if is_open %}<form method="post" class="inline" action="{{ url_for('klass_range', kid=k.id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Location range (metres) <input name="radius" type="number" min="10" max="10000" value="{{ k.radius }}" required></label>
+      <button class="second">New QR with this range</button>
+    </form>
+    <form method="post" id="move" action="{{ url_for('klass_place', kid=k.id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="lat"><input type="hidden" name="lng"><input type="hidden" name="accuracy">
+      <p class="hint">Location: {{ k.room_name }}{% if k.accuracy is not none and k.accuracy is defined %}, accurate to {{ k.accuracy }} m{% endif %}. <a href="https://www.google.com/maps?q={{ k.lat }},{{ k.lng }}" target="_blank" rel="noopener">Check on map</a></p>
+      {% if k.accuracy and k.accuracy > 50 %}<p class="notice bad">This location is only accurate to {{ k.accuracy }} m, so students in the room may be refused. Open this page on your phone in the classroom and press the button below.</p>{% endif %}
+      <button class="quiet">Use this device's location instead</button> <span class="hint" id="move-status" role="status"></span>
+    </form>{% endif %}
   </div>
 </div>
 <h2>Students</h2>
-<div class="scroll"><table>
-  <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th>Status</th><th>Details</th><th></th></tr></thead>
+<div class="sheet"><table class="people">
+  <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th>Status</th><th>Details</th><th><span class="hide">Change</span></th></tr></thead>
   {% for r in roster %}<tr id="s{{ r.id }}" data-student="{{ r.id }}">
-    <td>{{ r.roll }}</td><td>{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
+    <td>{{ r.roll }}</td><td class="who">{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
     <td class="status {{ 'ok' if r.marked_at }}">{{ 'Present' if r.marked_at else 'Absent' }}</td>
     <td class="details">{% if r.marked_at %}{{ r.marked_at|local('%I:%M %p') }}, {{ how(r) }}{% if r.flag %} <strong class="flag">{{ r.flag }}</strong>{% endif %}{% endif %}</td>
-    <td><form method="post" action="{{ url_for('klass_toggle', kid=k.id, sid=r.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="to" value="{{ 'absent' if r.marked_at else 'present' }}"><button class="quiet">{{ 'Mark absent' if r.marked_at else 'Mark present' }}</button></form></td>
+    <td class="act"><form method="post" action="{{ url_for('klass_toggle', kid=k.id, sid=r.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="to" value="{{ 'absent' if r.marked_at else 'present' }}"><button class="quiet">{{ 'Mark absent' if r.marked_at else 'Mark present' }}</button></form></td>
   </tr>{% endfor %}
 </table></div>
-<form method="post" action="{{ url_for('klass_delete', kid=k.id) }}" data-confirm="Remove this class and its attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Remove this class</button></form>
+<form class="end" method="post" action="{{ url_for('klass_delete', kid=k.id) }}" data-confirm="Delete this class and its attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Delete this class</button></form>
 {% endblock %}

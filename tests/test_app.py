@@ -43,10 +43,19 @@ def teacher(site):
     r = post(c, "/setup", name="T", password="longpass1")
     assert r.status_code == 302
     post(c, "/rooms", name="R1", lat=LAT, lng=LNG, radius=40)
-    post(c, "/batches", name="2024")
-    post(c, "/batches/1", students="Roll,Name,Dept,Section\n1,Anu,CSE,A\n2,Bala,CSE,A\n3,=Cmd(),ECE,B")
-    post(c, "/", batch=1, room=1, subject="CN", minutes=10)
+    post(c, "/batches", college="Anna", name="2024", yop="2028")
+    upload(c, b"Roll,Name,Dept,Section\n1,Anu,CSE,A\n2,Bala,CSE,A\n3,=Cmd(),ECE,B", "s.csv")
+    start(c)
     return c
+
+
+def start(c, **data):
+    return post(c, "/batches/1/take", **{"room": 1, "subject": "CN", "minutes": 10, "radius": 40, **data})
+
+
+def upload(c, data, name):
+    return c.post("/batches/1/students", data={"csrf": csrf(c, "/batches/1"), "file": (io.BytesIO(data), name)},
+                  follow_redirects=True).text
 
 
 def scan(site, teacher, client=None):
@@ -75,7 +84,7 @@ def test_present_inside(site, teacher):
 
 
 @pytest.mark.parametrize("kw,code", [
-    ({"lat": LAT + 0.002}, 403), ({"accuracy": 500}, 422), ({"accuracy": 51}, 422), ({"lat": LAT + 45 / 111195, "accuracy": 30}, 403), ({"lat": "nan"}, 400),
+    ({"lat": LAT + 0.002}, 403), ({"accuracy": 500}, 422), ({"accuracy": 101}, 422), ({"lat": LAT + 45 / 111195, "accuracy": 30}, 403), ({"lat": "nan"}, 400),
     ({"lat": None}, 400), ({"accuracy": -5}, 400), ({"student": 99}, 400), ({"student": [1]}, 400),
 ])
 def test_refused(site, teacher, kw, code):
@@ -90,11 +99,9 @@ def test_vague_gps_cannot_widen_room(site, teacher):
 
 
 def test_range_set_when_starting(site, teacher):
-    def start(radius):
-        return post(teacher, "/", batch=1, room=1, subject="CN", minutes=10, radius=radius)
     for bad in ("9", "10001", "nan", "x"):
-        assert start(bad).location == "/"
-    assert start("10000").location == "/class/2"
+        assert start(teacher, radius=bad).location == "/batches/1/take"
+    assert start(teacher, radius="10000").location == "/class/2"
     assert 'value="10000"' in teacher.get("/class/2").text
     assert 'value="40"' in teacher.get("/class/1").text    # room default used, other class untouched
 
@@ -145,11 +152,6 @@ def test_admin_logs_in_without_email(site, teacher):
     assert "Add a teacher" not in u.get("/account").text
 
 
-def upload(c, data, name):
-    return c.post("/batches/1", data={"csrf": csrf(c, "/batches/1"), "file": (io.BytesIO(data), name)},
-                  follow_redirects=True).text
-
-
 def test_excel_import(teacher):
     book = Workbook()
     for row in (["Roll no", "Name", "Dept", "Section"], [101.0, "Devi", "cse", "A"], [None] * 4,
@@ -159,8 +161,9 @@ def test_excel_import(teacher):
     book.save(out)
     html = upload(teacher, out.getvalue(), "s.xlsx")
     assert "2 students saved" in html and "section: 4<" in html
-    assert "<td>101</td><td>Devi</td><td>CSE</td>" in html and "Farah B" in html
+    assert '<td>101</td><td class="who">Devi</td><td>CSE</td>' in html and "Farah B" in html
     assert "1 students saved" in upload(teacher, b"9,Gopi,CSE,A", "s.csv")
+    assert "No students found" in upload(teacher, b"hello", "s.csv")
     assert "could not be read" in upload(teacher, b"PKjunk", "s.xlsx")
     assert "could not be read" in upload(teacher, b"\xd0\xcf\x11\xe0", "s.xlsx")
     assert "old .xls" in upload(teacher, b"\xd0\xcf\x11\xe0", "s.xls")
@@ -188,7 +191,7 @@ def test_ticket_forged_missing_or_closed(site, teacher):
 def test_flags_a_new_phone(site, teacher):
     c, t = scan(site, teacher)
     mark(c, t)
-    post(teacher, "/", batch=1, room=1, subject="CN", minutes=10)
+    start(teacher)
     c2 = site.test_client()
     link = teacher.get("/class/2/live").json["link"]
     t2 = re.search(r'data-ticket="([^"]+)"', c2.get(link[link.index("/a/"):]).text).group(1)
@@ -209,9 +212,9 @@ def test_manual_mark_reports_and_csv(site, teacher):
 
 
 def test_whole_batch_uses_one_qr(site, teacher):
-    post(teacher, "/batches", name="empty")
-    assert post(teacher, "/", batch=2, room=1, subject="X", minutes=5).location == "/"
-    page = teacher.get("/").text
+    post(teacher, "/batches", college="Anna", name="empty", yop="2029")
+    assert teacher.get("/batches/2/take").location == "/batches/2"
+    page = teacher.get("/batches/1/take").text
     assert 'name="dept"' not in page and 'name="section"' not in page
     for student in (1, 3):                              # CSE A and ECE B
         c, t = scan(site, teacher)
@@ -221,7 +224,7 @@ def test_whole_batch_uses_one_qr(site, teacher):
 
 def test_access(site, teacher):
     anon = site.test_client()
-    for p in ("/", "/rooms", "/batches", "/batches/1", "/class/1", "/class/1/live", "/class/1/csv", "/account"):
+    for p in ("/", "/rooms", "/batches", "/batches/1", "/batches/1/take", "/batches/1/report", "/class/1", "/class/1/live", "/class/1/csv", "/account"):
         assert anon.get(p).status_code == 302
     assert teacher.post("/rooms", data={"name": "x"}).status_code == 400   # no csrf
     post(teacher, "/account", action="add", name="U", email="u@x.in", password="longpass2")
@@ -306,3 +309,59 @@ def test_vercel_settings(monkeypatch):
     monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "my-att.vercel.app")
     monkeypatch.delenv("BASE_URL", raising=False)
     assert appmod.public_address() == "https://my-att.vercel.app"
+
+
+def test_create_batch_popup(site, teacher):
+    def create(name="B2", college="Anna", yop="2029", **more):
+        return teacher.post("/batches", data=dict(csrf=csrf(teacher, "/batches"), college=college, name=name, yop=yop, **more))
+    for bad in (dict(college=""), dict(name=""), dict(yop="29"), dict(yop="abcd"), dict(name="2024", yop="2028"),
+                dict(file=(io.BytesIO(b"PKjunk"), "s.xlsx"))):
+        r = create(**bad)
+        assert r.status_code == 422 and "data-show" in r.text
+    assert teacher.get("/batches").text.count('class="made"') == 1      # nothing half made
+    assert create(file=(io.BytesIO(b"7,Hari,IT,C\n8,Bad"), "s.csv")).location == "/batches"
+    page = teacher.get("/batches").text
+    assert "skipped" in page and "Created " in page and page.index("B2") < page.index("2024</strong>")
+    new = re.search(r'href="(/batches/[0-9]+)"', page).group(1)
+    assert "Hari" in teacher.get(new).text
+    assert create(name="2024", college="Other", yop="2028").status_code == 302       # same name, other college
+
+
+def test_add_and_delete_student(teacher):
+    def add(**d):
+        return teacher.post("/batches/1/students", data=dict(csrf=csrf(teacher, "/batches/1"), **d), follow_redirects=True).text
+    assert "Devi added" in add(roll="4", name="Devi", dept="cse", section="a")
+    assert "already in this batch" in add(roll="4", name="Other", dept="CSE", section="A")
+    assert "Enter the roll no" in add(roll="5", name="", dept="CSE", section="A")
+    assert "Devi removed" in teacher.post("/students/4/delete", data={"csrf": csrf(teacher, "/batches/1")},
+                                          follow_redirects=True).text
+
+
+def test_location_from_this_device(site, teacher):
+    assert start(teacher, room="", lat="", lng="").location == "/batches/1/take"
+    assert start(teacher, room="", lat=LAT + 1, lng=LNG, accuracy=900).location == "/class/2"
+    assert "only accurate to 900 m" in teacher.get("/class/2").text
+    c = site.test_client()
+    def scan2():
+        link = teacher.get("/class/2/live").json["link"]
+        t = re.search(r'data-ticket="([^"]+)"', c.get(link[link.index("/a/"):]).text).group(1)
+        return c.post("/a/2", json=dict(ticket=t, student=1, lat=LAT, lng=LNG, accuracy=65))
+    assert scan2().status_code == 403
+    post(teacher, "/class/2/place", page="/class/2", lat=LAT, lng=LNG, accuracy=8)
+    assert scan2().json["ok"]
+
+
+def test_batches_from_the_first_version_still_work():
+    db = "attendance_test_" + secrets.token_hex(6)
+    old = MongoClient(URI)[db]
+    old.batch.create_index("name", unique=True)
+    old.batch.insert_one({"_id": 1, "name": "Old", "created_by": 1})
+    old.counter.insert_one({"_id": "batch", "n": 1})
+    site = appmod.create_app(URI, db)
+    try:
+        c = site.test_client()
+        post(c, "/setup", name="T", password="longpass1")
+        assert "Old" in c.get("/batches").text and "Not set" in c.get("/batches/1").text
+        assert post(c, "/batches", college="Anna", name="Old", yop="2028").status_code == 302
+    finally:
+        MongoClient(URI).drop_database(db)

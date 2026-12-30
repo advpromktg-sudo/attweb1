@@ -32,7 +32,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 QR_SECONDS = 15          # the QR code changes this often
 TICKET_SECONDS = 300     # time a student has to finish the page after scanning
 MIN_RANGE_M, MAX_RANGE_M = 10, 10000
-MAX_ACCURACY_M = 50      # a GPS fix vaguer than this is refused (see accuracy_limit)
+MAX_ACCURACY_M = 100     # a GPS fix vaguer than this is refused (phones indoors often report 35 to 65)
 MIN_PASSWORD = 8
 LOCK_SECONDS = 900       # wrong passwords are counted for this long
 
@@ -82,7 +82,10 @@ class Store:
             setattr(self, name, db[name])
         self.teacher.create_index("email", unique=True)
         self.room.create_index("name", unique=True)
-        self.batch.create_index("name", unique=True)
+        # Batch names used to be unique on their own. Two colleges may now use the same name.
+        if "name_1" in self.batch.index_information():
+            self.batch.drop_index("name_1")
+        self.batch.create_index([("college", 1), ("name", 1), ("yop", 1)], unique=True)
         self.student.create_index([("batch_id", 1), ("roll", 1)], unique=True)
         self.klass.create_index([("teacher_id", 1), ("opened_at", -1)])
         self.klass.create_index("batch_id")
@@ -176,6 +179,27 @@ def parse_students(table):
             continue
         rows.append((cells[0].upper(), cells[1], cells[2].upper(), cells[3].upper()))
     return rows, errors
+
+
+def read_upload(upload):
+    """parse_students for an uploaded Excel or CSV file. ValueError carries a message for the teacher."""
+    data = upload.read()
+    if upload.filename.lower().endswith(".xls"):
+        raise ValueError("This is an old .xls file. In Excel choose Save As, Excel Workbook (.xlsx).")
+    if data[:2] == b"PK":
+        try:
+            table = excel_rows(data)
+        except ValueError:
+            raise ValueError("This Excel file could not be read. Save it again as .xlsx, without a password.")
+    else:
+        try:
+            table = text_rows(data.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            raise ValueError("This file could not be read. Save it as .xlsx or CSV UTF-8 in Excel and try again.")
+    good, bad = parse_students(table)
+    if not good:
+        raise ValueError("No students found in that file. The four columns must be roll no, name, dept and section.")
+    return good, bad
 
 
 def public_address():
@@ -433,66 +457,81 @@ def create_app(uri=None, db_name=None):
     @app.route("/batches", methods=["GET", "POST"])
     @teacher_only
     def batches():
+        form, problem = {}, None
         if request.method == "POST":
-            name = field("name")
-            if not name:
-                flash("Enter a batch name.")
-                return redirect(url_for("batches"))
-            try:
-                bid = store.add("batch", name=name, created_by=g.user["id"])
-            except DuplicateKeyError:
-                flash("A batch with that name already exists.")
-                return redirect(url_for("batches"))
-            return redirect(url_for("batch", bid=bid))
+            form = {"college": field("college", 120), "name": field("name"), "yop": field("yop")}
+            upload, good, bad = request.files.get("file"), [], []
+            if not (form["college"] and form["name"]):
+                problem = "Enter the college name and the batch name."
+            elif not re.fullmatch(r"(19|20)[0-9]{2}", form["yop"]):
+                problem = "Enter the year of passing as four digits, such as 2028."
+            elif upload and upload.filename:
+                try:
+                    good, bad = read_upload(upload)
+                except ValueError as e:
+                    problem = str(e)
+            if not problem:
+                try:
+                    bid = store.add("batch", college=form["college"], name=form["name"], yop=int(form["yop"]),
+                                    created_by=g.user["id"], created_at=int(time.time()))
+                except DuplicateKeyError:
+                    problem = "This batch already exists for that college and year."
+                else:
+                    save_students(bid, good, bad)
+                    return redirect(url_for("batches"))
         sizes = batch_sizes()
-        return render_template("batches.html", batches=[
-            dict(b, n=sizes.get(b["id"], 0)) for b in listed(store.batch.find().sort("name", 1))])
+        found = [dict(b, n=sizes.get(b["id"], 0)) for b in listed(store.batch.find().sort("_id", -1))]
+        return render_template("batches.html", batches=found, form=form, problem=problem), 422 if problem else 200
 
     def batch_sizes():
         return {d["_id"]: d["n"] for d in store.student.aggregate(
             [{"$group": {"_id": "$batch_id", "n": {"$sum": 1}}}])}
 
+    def save_students(bid, good, bad):
+        if good:
+            ids = store.new_ids("student", len(good))
+            store.student.bulk_write([UpdateOne(
+                {"batch_id": bid, "roll": roll},
+                {"$set": {"name": name, "dept": dept, "section": section}, "$setOnInsert": {"_id": new_id}},
+                upsert=True) for new_id, (roll, name, dept, section) in zip(ids, good)])
+        flash(f"Batch saved with {len(good)} students." if request.endpoint == "batches"
+              else f"{len(good)} students saved.")
+        if bad:
+            flash("These lines were skipped because they need roll no, name, dept and section: "
+                  + ", ".join(map(str, bad[:20])))
+
     def get_batch(bid):
         return find("batch", bid) or abort(404)
 
-    @app.route("/batches/<int:bid>", methods=["GET", "POST"])
+    @app.get("/batches/<int:bid>")
     @teacher_only
     def batch(bid):
-        b = get_batch(bid)
-        if request.method == "POST":
-            table = text_rows(request.form.get("students", ""))
-            upload = request.files.get("file")
-            if upload and upload.filename:
-                data, problem = upload.read(), None
-                try:
-                    if upload.filename.lower().endswith(".xls"):
-                        problem = "This is an old .xls file. In Excel choose Save As, Excel Workbook (.xlsx)."
-                    elif data[:2] == b"PK":
-                        table = excel_rows(data)
-                    else:
-                        table = text_rows(data.decode("utf-8-sig"))
-                except ImportError:
-                    problem = "Excel support is not installed. Run: python -m pip install -r requirements.txt"
-                except UnicodeDecodeError:
-                    problem = "This file could not be read. Save it as .xlsx or CSV UTF-8 in Excel and try again."
-                except ValueError:
-                    problem = "This Excel file could not be read. Save it again as .xlsx, without a password."
-                if problem:
-                    flash(problem)
-                    return redirect(url_for("batch", bid=bid))
-            good, bad = parse_students(table)
-            if good:
-                ids = store.new_ids("student", len(good))
-                store.student.bulk_write([UpdateOne(
-                    {"batch_id": bid, "roll": roll},
-                    {"$set": {"name": name, "dept": dept, "section": section}, "$setOnInsert": {"_id": new_id}},
-                    upsert=True) for new_id, (roll, name, dept, section) in zip(ids, good)])
-            flash(f"{len(good)} students saved.")
-            if bad:
-                flash("These lines need roll no, name, dept and section: "
-                      + ", ".join(map(str, bad[:20])))
+        now = int(time.time())
+        running = store.klass.find({"batch_id": bid, "teacher_id": g.user["id"], "closes_at": {"$gt": now}})
+        return render_template("batch.html", b=get_batch(bid), students=students_of(bid), running=listed(running))
+
+    @app.post("/batches/<int:bid>/students")
+    @teacher_only
+    def students_add(bid):
+        get_batch(bid)
+        upload = request.files.get("file")
+        if upload and upload.filename:
+            try:
+                save_students(bid, *read_upload(upload))
+            except ValueError as e:
+                flash(str(e))
             return redirect(url_for("batch", bid=bid))
-        return render_template("batch.html", b=b, students=students_of(bid))
+        good, _ = parse_students([[field("roll"), field("name"), field("dept"), field("section")]])
+        if not good:
+            flash("Enter the roll no, name, department and section.")
+            return redirect(url_for("batch", bid=bid))
+        roll, name, dept, section = good[0]
+        try:
+            store.add("student", batch_id=bid, roll=roll, name=name, dept=dept, section=section)
+            flash(f"{name} added.")
+        except DuplicateKeyError:
+            flash(f"Roll no {roll} is already in this batch.")
+        return redirect(url_for("batch", bid=bid))
 
     @app.post("/batches/<int:bid>/delete")
     @teacher_only
@@ -520,40 +559,48 @@ def create_app(uri=None, db_name=None):
     def students_of(bid):
         return listed(store.student.find({"batch_id": bid}).sort(BY_CLASS))
 
-    @app.route("/", methods=["GET", "POST"])
+    @app.get("/")
     @teacher_only
     def home():
+        return render_template("home.html")
+
+    def posted_place():
+        """The saved classroom that was chosen, or the location this device sent."""
+        room = find("room", request.form.get("room", type=int))
+        if room:
+            return {"room_name": room["name"], "lat": room["lat"], "lng": room["lng"], "accuracy": None}
+        lat, lng = number(request.form.get("lat"), -90, 90), number(request.form.get("lng"), -180, 180)
+        if None in (lat, lng):
+            return None
+        acc = number(request.form.get("accuracy"), 0, 1e7)
+        return {"room_name": "the classroom", "lat": lat, "lng": lng,
+                "accuracy": None if acc is None else round(acc)}
+
+    @app.route("/batches/<int:bid>/take", methods=["GET", "POST"])
+    @teacher_only
+    def take(bid):
+        b = get_batch(bid)
+        if not store.student.find_one({"batch_id": bid}, {"_id": 1}):
+            flash("Add students to this batch first.")
+            return redirect(url_for("batch", bid=bid))
         if request.method == "POST":
-            room = find("room", request.form.get("room", type=int))
-            b = find("batch", request.form.get("batch", type=int))
+            place, subject = posted_place(), field("subject")
             minutes = number(request.form.get("minutes"), 1, 120)
-            subject = field("subject")
-            radius = number(request.form.get("radius") or (room and room["radius"]),
-                            MIN_RANGE_M, MAX_RANGE_M)
-            if not (room and b and minutes and subject):
-                flash("Choose a batch, a classroom, a subject and 1 to 120 minutes.")
-                return redirect(url_for("home"))
-            if radius is None:
+            radius = number(request.form.get("radius"), MIN_RANGE_M, MAX_RANGE_M)
+            if not place:
+                flash("The classroom location is missing. Wait for it to be found, or choose a saved classroom.")
+            elif not (subject and minutes):
+                flash("Enter a subject and 1 to 120 minutes.")
+            elif radius is None:
                 flash(f"Enter a location range from {MIN_RANGE_M} to {MAX_RANGE_M} metres.")
-                return redirect(url_for("home"))
-            if not store.student.find_one({"batch_id": b["id"]}, {"_id": 1}):
-                flash("That batch has no students yet. Add them under Batches.")
-                return redirect(url_for("home"))
-            now = int(time.time())
-            kid = store.add("klass", teacher_id=g.user["id"], batch_id=b["id"], batch=b["name"], subject=subject,
-                            room_name=room["name"], lat=room["lat"], lng=room["lng"], radius=int(radius),
-                            opened_at=now, closes_at=now + int(minutes * 60))
-            return redirect(url_for("klass", kid=kid))
-        recent = listed(store.klass.find({"teacher_id": g.user["id"]}).sort("opened_at", -1).limit(30))
-        present = {d["_id"]: d["n"] for d in store.mark.aggregate([
-            {"$match": {"klass_id": {"$in": [k["id"] for k in recent]}}},
-            {"$group": {"_id": "$klass_id", "n": {"$sum": 1}}}])}
-        sizes = batch_sizes()
-        for k in recent:
-            k.update(present=present.get(k["id"], 0), total=sizes.get(k["batch_id"], 0))
-        return render_template("home.html", rooms=listed(store.room.find().sort("name", 1)),
-                               batches=listed(store.batch.find().sort("name", 1)),
-                               has_students=bool(sizes), recent=recent, now=time.time())
+            else:
+                now = int(time.time())
+                kid = store.add("klass", teacher_id=g.user["id"], batch_id=bid, batch=b["name"], subject=subject,
+                                radius=int(radius), opened_at=now, closes_at=now + int(minutes * 60), **place)
+                return redirect(url_for("klass", kid=kid))
+            return redirect(url_for("take", bid=bid))
+        return render_template("take.html", b=b, rooms=listed(store.room.find().sort("name", 1)),
+                               subjects=sorted(store.klass.distinct("subject", {"teacher_id": g.user["id"]})))
 
     def my_klass(kid):
         return with_id(store.klass.find_one({"_id": kid, "teacher_id": g.user["id"]})) or abort(404)
@@ -621,6 +668,19 @@ def create_app(uri=None, db_name=None):
             flash(f"New QR code ready. Students must be within {int(radius)} m.")
         return redirect(url_for("klass", kid=kid))
 
+    @app.post("/class/<int:kid>/place")
+    @teacher_only
+    def klass_place(kid):
+        """Move a running class to where this device is, usually the teacher's phone."""
+        my_klass(kid)
+        place = posted_place()
+        if place:
+            store.klass.update_one({"_id": kid}, {"$set": place})
+            flash("Classroom location updated from this device.")
+        else:
+            flash("The location did not arrive. Try again.")
+        return redirect(url_for("klass", kid=kid))
+
     @app.post("/class/<int:kid>/toggle/<int:sid>")
     @teacher_only
     def klass_toggle(kid, sid):
@@ -637,11 +697,11 @@ def create_app(uri=None, db_name=None):
     @app.post("/class/<int:kid>/delete")
     @teacher_only
     def klass_delete(kid):
-        my_klass(kid)
+        k = my_klass(kid)
         store.mark.delete_many({"klass_id": kid})
         store.klass.delete_one({"_id": kid})
         flash("Class removed.")
-        return redirect(url_for("home"))
+        return redirect(url_for("report", bid=k["batch_id"]))
 
     def csv_file(name, header, lines):
         buf = io.StringIO()
@@ -668,9 +728,12 @@ def create_app(uri=None, db_name=None):
     def report(bid):
         b, subject = get_batch(bid), request.args.get("subject", "")
         mine = {"batch_id": bid, "teacher_id": g.user["id"]}
-        held = [k["_id"] for k in store.klass.find({**mine, **({"subject": subject} if subject else {})}, {"_id": 1})]
-        present = {d["_id"]: d["n"] for d in store.mark.aggregate([
-            {"$match": {"klass_id": {"$in": held}}}, {"$group": {"_id": "$student_id", "n": {"$sum": 1}}}])}
+        taken = listed(store.klass.find({**mine, **({"subject": subject} if subject else {})}).sort("opened_at", -1))
+        held = [k["id"] for k in taken]
+        present, by_class = {}, {}
+        for m in store.mark.find({"klass_id": {"$in": held}}, {"klass_id": 1, "student_id": 1}):
+            present[m["student_id"]] = present.get(m["student_id"], 0) + 1
+            by_class[m["klass_id"]] = by_class.get(m["klass_id"], 0) + 1
         data = [dict(s, held=len(held), present=present.get(s["id"], 0)) for s in students_of(bid)]
         lines = [dict(r, pct=round(100 * r["present"] / r["held"]) if r["held"] else None) for r in data]
         if request.args.get("format") == "csv":
@@ -679,7 +742,8 @@ def create_app(uri=None, db_name=None):
                             [[r["roll"], r["name"], r["dept"], r["section"], r["held"], r["present"],
                               "" if r["pct"] is None else r["pct"]] for r in lines])
         subjects = sorted(store.klass.distinct("subject", mine))
-        return render_template("report.html", b=b, lines=lines, subject=subject, subjects=subjects)
+        return render_template("report.html", b=b, lines=lines, subject=subject, subjects=subjects,
+                               taken=taken, by_class=by_class, now=time.time())
 
     # ---------- student side ----------
     @app.get("/a/<int:kid>")

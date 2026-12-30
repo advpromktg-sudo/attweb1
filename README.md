@@ -68,10 +68,11 @@ It prints the address. This uses the same data as the online site if the link is
 
 ## 4. Use it
 
-1. **Classrooms:** stand in the middle of the room with your phone and tap "Use my current location". Keep still for 20 seconds. You can also paste the numbers from Google Maps. Do this once per room.
-2. **Batches:** create a batch and paste the students (roll no, name, dept, section) from Excel, or upload an .xlsx or CSV file.
-3. **Classes:** choose the batch, subject and classroom, set the location range, then start. The range can be 10 to 10000 metres and is the exact limit. If students inside the room are refused, raise it, because indoor GPS is often off by 10 to 30 m. Put the QR code on the projector. To change the range during class, type a new number and press "New QR with this range". The old code stops working.
-4. Fix mistakes with "Mark present" or "Mark absent". Download the CSV from the class page, or see percentages in the batch report.
+1. **Batches, Create batch:** enter the college name, batch name and year of passing, and upload the students as Excel or CSV. The popup shows the format and has a file to download.
+2. **Open the batch, Take attendance:** the page finds your location by itself. Enter the subject, check the range, and start. Put the QR code on the projector.
+3. **If you use a laptop:** laptops have no GPS and are often wrong by hundreds of metres. Either save the room once from your phone under **Classrooms** and choose it, or open the running class on your phone and press "Use this device's location instead".
+4. The range is 10 to 10000 metres and is the exact limit. If students in the room are refused, raise it, because indoor GPS is often off by 10 to 30 m.
+5. Fix mistakes with "Mark present" or "Mark absent". Past classes and percentages are in the batch's attendance report.
 
 ## What stops cheating, and what does not
 

@@ -1,12 +1,19 @@
 {% extends "base.html" %}{% block title %}Report for {{ b.name }}{% endblock %}
 {% block main %}
-<h1>Report for {{ b.name }}</h1>
+<p class="back"><a href="{{ url_for('batch', bid=b.id) }}">{{ b.name }}</a></p>
+<h1>Attendance report</h1>
 <form class="inline">
   <label>Subject <select name="subject"><option value="">All my subjects</option>{% for s in subjects %}<option {{ 'selected' if s == subject }}>{{ s }}</option>{% endfor %}</select></label>
   <button class="second">Show</button><button class="second" name="format" value="csv">Download CSV</button>
 </form>
+<h2>Classes taken</h2>
+{% if taken %}<div class="sheet"><table>
+  <thead><tr><th>Subject</th><th>Started</th><th>Present</th></tr></thead>
+  {% for k in taken %}<tr><td><a href="{{ url_for('klass', kid=k.id) }}">{{ k.subject }}</a>{% if k.closes_at > now %} <strong class="ok">Open now</strong>{% endif %}</td><td>{{ k.opened_at|local }}</td><td>{{ by_class.get(k.id, 0) }} of {{ lines|length }}</td></tr>{% endfor %}
+</table></div>{% else %}<p class="blank">No classes yet. They appear here after you take attendance.</p>{% endif %}
+<h2>Students</h2>
 <p class="hint">Counts only the classes you took. Below 75% is shown in red.</p>
-<div class="scroll"><table>
+<div class="sheet"><table>
   <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th>Present</th><th>Percent</th></tr></thead>
   {% for r in lines %}<tr><td>{{ r.roll }}</td><td>{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
   <td>{{ r.present }} of {{ r.held }}</td><td class="{{ 'flag' if r.pct is not none and r.pct < 75 }}">{{ 'No classes' if r.pct is none else r.pct ~ '%' }}</td></tr>{% endfor %}

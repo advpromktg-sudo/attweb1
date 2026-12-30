@@ -1,0 +1,13 @@
+<div class="place" id="place">
+  <p class="place-line" id="place-status" role="status">Finding your location…</p>
+  <p class="hint" id="place-help" hidden></p>
+  <p><button type="button" class="quiet" id="place-again">Find again</button> <a id="place-map" target="_blank" rel="noopener" hidden>Check on map</a></p>
+  <input type="hidden" name="accuracy" id="accuracy">
+  <details id="place-manual"><summary>Enter the location by hand</summary>
+    <p class="hint">In Google Maps on a computer, right-click your building, click the numbers to copy them, and paste them into Latitude.</p>
+    <div class="pair">
+      <label>Latitude <input name="lat" id="lat" autocomplete="off"></label>
+      <label>Longitude <input name="lng" id="lng" autocomplete="off"></label>
+    </div>
+  </details>
+</div>

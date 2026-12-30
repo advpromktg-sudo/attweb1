@@ -1,14 +1,30 @@
 {% extends "base.html" %}{% block title %}Batches{% endblock %}
 {% block main %}
-<h1>Batches</h1>
-<form method="post" class="inline">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label>New batch <input name="name" placeholder="2024 to 2028" required></label>
-  <button>Create batch</button>
-</form>
-{% if batches %}<div class="scroll"><table>
-  <thead><tr><th>Batch</th><th>Students</th><th></th></tr></thead>
-  {% for b in batches %}<tr><td><a href="{{ url_for('batch', bid=b.id) }}">{{ b.name }}</a></td><td>{{ b.n }}</td>
-  <td><a href="{{ url_for('report', bid=b.id) }}">Report</a></td></tr>{% endfor %}
-</table></div>{% else %}<p class="hint">Create a batch, then add its students.</p>{% endif %}
+<div class="top"><h1>Batches</h1><button data-open="create">Create batch</button></div>
+{% if batches %}
+<ul class="cards">
+  {% for b in batches %}<li><a href="{{ url_for('batch', bid=b.id) }}">
+    <strong>{{ b.name }}</strong>
+    <span>{{ b.college or 'College not set' }}</span>
+    <span class="meta"><span>{% if b.yop %}Passing out {{ b.yop }}{% endif %}</span><span>{{ b.n }} student{{ '' if b.n == 1 else 's' }}</span></span>
+    <span class="made">{% if b.created_at %}Created {{ b.created_at|local }}{% else %}Created before dates were saved{% endif %}</span>
+  </a></li>{% endfor %}
+</ul>
+{% else %}<p class="blank">No batches yet. Create one to add its students and take attendance.</p>{% endif %}
+
+<dialog id="create" aria-labelledby="create-title" {{ 'data-show' if problem }}>
+  <form method="post" class="stack" enctype="multipart/form-data">
+    <div class="top"><h2 id="create-title">Create batch</h2><button type="button" class="quiet" data-close>Close</button></div>
+    {% if problem %}<p class="notice bad" role="alert">{{ problem }}{% if form %} Choose your file again if you had picked one.{% endif %}</p>{% endif %}
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>College name <input name="college" value="{{ form.college }}" maxlength="120" required></label>
+    <div class="pair">
+      <label>Batch name <input name="name" value="{{ form.name }}" maxlength="80" required></label>
+      <label>Year of passing (YOP) <input name="yop" value="{{ form.yop }}" inputmode="numeric" pattern="(19|20)[0-9]{2}" title="Four digits, such as 2028" maxlength="4" placeholder="2028" required></label>
+    </div>
+    <label>Students, Excel or CSV <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"><small>Optional. You can also add students later.</small></label>
+    {% include "format.html" %}
+    <button>Create batch</button>
+  </form>
+</dialog>
 {% endblock %}
