@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}QR code for {{ b.name }}{% endblock %}
+{% block main %}
+<p class="back"><a href="{{ url_for('batch', bid=b.id) }}">{{ b.name }}</a></p>
+<div class="top"><h1>{{ b.name }}</h1><button data-print>Print</button></div>
+{% if bad_link %}<p class="notice screen">Do not print this one. It was made on an address that phones cannot use. Open the site through its https link first.</p>{% endif %}
+<p class="screen">This is your permanent QR code for this batch. It stays the same for every class, and works whenever you have Geo location attendance open.</p>
+<div class="qr" role="img" aria-label="QR code">{{ svg }}</div>
+<p class="how">Turn on GPS, then scan this code with your phone camera to mark attendance.</p>
+{% endblock %}

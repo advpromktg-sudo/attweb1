@@ -88,6 +88,9 @@ function follow(onChange) {
   return me;
 }
 
+// Printing the permanent QR code
+document.querySelectorAll("[data-print]").forEach((b) => b.addEventListener("click", () => window.print()));
+
 // Popups
 document.querySelectorAll("button[data-open]").forEach((b) => b.addEventListener("click", () => $(b.dataset.open).showModal()));
 document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
@@ -151,13 +154,19 @@ if ($("place")) {
     });
   }
   form.addEventListener("submit", (e) => {
+    if (form.elements.mode && form.elements.mode.value !== "geo") return;
     if ($("room") && $("room").value) return;
     if ($("lat").value && $("lng").value) return;
     e.preventDefault();
     say(status.classList.contains("bad") ? status.textContent : "Still finding your location. Wait a moment, then try again.", "bad",
       "You can also enter the location by hand below.");
   });
-  find();
+  // The attendance page asks for the location only when Geo location is chosen.
+  if (form.elements.mode) {
+    const chosen = () => (form.elements.mode.value === "geo" ? find() : place.stop());
+    form.querySelectorAll("[name=mode]").forEach((m) => m.addEventListener("change", chosen));
+    if (form.elements.mode.value === "geo") find();
+  } else find();
 }
 
 // Running class: take the location from this device, usually the teacher's phone
@@ -183,17 +192,66 @@ if ($("move")) {
   });
 }
 
+// The changing QR code. The server sends each code before its turn, so it appears exactly on time.
+function rotating() {
+  const codes = new Map();
+  let shown = null;
+  let valid = 3000;
+  const tick = () => {
+    const now = performance.now();
+    let active = null;
+    let next = Infinity;
+    codes.forEach((c, id) => {
+      if (now >= c.from && now < c.from + valid) active = { ...c, id };
+      else if (c.from > now) next = Math.min(next, c.from);
+      else codes.delete(id);
+    });
+    if (active) {
+      if (shown !== active.id) {
+        $("qr").innerHTML = active.qr;
+        $("qr").dataset.link = active.link;
+        shown = active.id;
+      }
+      const left = active.from + valid - now;
+      $("qr").classList.remove("wait");
+      $("timer").textContent = `Scan now: ${Math.ceil(left / 1000)}`;
+      $("bar").style.transform = `scaleX(${left / valid})`;
+    } else {
+      $("qr").classList.add("wait");
+      $("bar").style.transform = "scaleX(0)";
+      $("timer").textContent = next < Infinity ? `Next code in ${Math.ceil((next - now) / 1000)}` : "Getting the next code…";
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return (d, asked) => {
+    // The server measured "starts_in" about halfway through the request.
+    const sent = (asked + performance.now()) / 2;
+    valid = d.valid;
+    d.codes.forEach((c) => { if (!codes.has(c.id)) codes.set(c.id, { ...c, from: sent + c.starts_in }); });
+  };
+}
+
 // Live QR code and roster
 if ($("live") && $("live").dataset.open === "1") {
+  const showCodes = $("timer") ? rotating() : null;
   const refresh = async () => {
     try {
+      const asked = performance.now();
       const r = await fetch($("live").dataset.url);
       if (!r.ok || r.redirected) throw new Error("bad response");
       const d = await r.json();
       if (!d.left) return window.location.reload();
       $("offline").hidden = true;
-      if ($("qr").dataset.link !== d.link) { $("qr").innerHTML = d.qr; $("qr").dataset.link = d.link; }
-      $("left").textContent = `${Math.floor(d.left / 60)}:${String(d.left % 60).padStart(2, "0")}`;
+      if (showCodes) {
+        showCodes(d, asked);
+        const total = Number($("live").dataset.total);
+        const present = Object.keys(d.marks).length;
+        $("waiting").textContent = d.waiting;
+        $("absent").textContent = total - present;
+        $("percent").textContent = `${total ? Math.round((100 * present) / total) : 0}%`;
+      } else if ($("qr").dataset.link !== d.link) { $("qr").innerHTML = d.qr; $("qr").dataset.link = d.link; }
+      $("closing").textContent = d.no_end ? "Open until you close it" : `Closes in ${Math.floor(d.left / 60)}:${String(d.left % 60).padStart(2, "0")}`;
       $("present").textContent = Object.keys(d.marks).length;
       document.querySelectorAll("tr[data-student]").forEach((row) => {
         const m = d.marks[row.dataset.student];
@@ -214,7 +272,7 @@ if ($("live") && $("live").dataset.open === "1") {
     } catch {
       $("offline").hidden = false;
     }
-    setTimeout(refresh, 3000);
+    setTimeout(refresh, showCodes ? 2000 : 3000);
   };
   refresh();
 }
@@ -265,5 +323,87 @@ if ($("student")) {
       show(err instanceof TypeError ? "No internet connection. Try again." : err.message, "bad");
     }
     button.disabled = false;
+  });
+}
+
+// Student scanner for the changing QR code
+if ($("scan")) {
+  const status = (text, kind = "") => {
+    $("scan-status").textContent = text;
+    $("scan-status").className = `place-line ${kind}`;
+  };
+  const video = $("camera");
+  const canvas = document.createElement("canvas");
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  let stream = null;
+  let last = "";
+  const stop = () => {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stream = null;
+    $("view").hidden = true;
+    $("scan-start").hidden = false;
+  };
+  const read = () => {
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    if (!w || !h) return "";
+    const scale = Math.min(1, 800 / Math.max(w, h));
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    pen.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const picture = pen.getImageData(0, 0, canvas.width, canvas.height);
+    const found = window.jsQR(picture.data, picture.width, picture.height, { inversionAttempts: "dontInvert" });
+    return found ? found.data : "";
+  };
+  const enter = async (token) => {
+    const form = new FormData();
+    form.set("csrf", $("scan").dataset.csrf);
+    form.set("token", token);
+    try {
+      const r = await fetch($("scan").dataset.url, { method: "POST", body: form });
+      const d = await r.json();
+      if (d.url) {
+        status(d.ok ? "Accepted. Opening attendance…" : d.text, d.ok ? "good" : "bad");
+        stop();
+        window.location.assign(d.url);
+        return true;
+      }
+      status(d.text, "bad");
+      if (r.status === 403) { stop(); return true; }
+    } catch (e) {
+      status(e instanceof SyntaxError ? "This page is too old. Reload it and try again." : "No internet connection. Keep pointing at the screen.", "bad");
+    }
+    return false;
+  };
+  const loop = async () => {
+    while (stream) {
+      const text = read();
+      const m = text.match(/\/e\/([\w-]{22})$/);
+      if (m && m[1] !== last) {
+        last = m[1];
+        status("Checking the code…");
+        if (await enter(m[1])) return;
+      } else if (text && !m) status("That is not the attendance code. Point at the classroom screen.", "bad");
+      await wait(80);
+    }
+  };
+  $("scan-start").addEventListener("click", async () => {
+    if (!navigator.mediaDevices) return status("The camera works only on an https link, in Chrome or Safari.", "bad");
+    $("scan-start").hidden = true;
+    status("Opening the camera…");
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } } });
+      video.srcObject = stream;
+      $("view").hidden = false;
+      await video.play();
+      status("Point at the QR code on the classroom screen.");
+      last = "";
+      return loop();
+    } catch (e) {
+      stop();
+      return status(e.name === "NotAllowedError"
+        ? "The camera is blocked. Tap the icon beside the web address, allow Camera, then try again."
+        : "The camera could not be opened. Close other apps that use it, or scan with your phone's own camera app.", "bad");
+    }
   });
 }

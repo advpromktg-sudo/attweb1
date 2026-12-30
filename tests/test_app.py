@@ -50,7 +50,7 @@ def teacher(site):
 
 
 def start(c, **data):
-    return post(c, "/batches/1/take", **{"room": 1, "subject": "CN", "minutes": 10, "radius": 40, **data})
+    return post(c, "/batches/1/take", **{"mode": "geo", "room": 1, "subject": "CN", "minutes": 10, "radius": 40, **data})
 
 
 def upload(c, data, name):
@@ -61,7 +61,7 @@ def upload(c, data, name):
 def scan(site, teacher, client=None):
     c = client or site.test_client()
     link = teacher.get("/class/1/live").json["link"]
-    html = c.get(link[link.index("/a/"):]).text
+    html = c.get(link[link.index("/q/"):]).text
     return c, re.search(r'data-ticket="([^"]+)"', html).group(1)
 
 
@@ -103,7 +103,6 @@ def test_range_set_when_starting(site, teacher):
         assert start(teacher, radius=bad).location == "/batches/1/take"
     assert start(teacher, radius="10000").location == "/class/2"
     assert 'value="10000"' in teacher.get("/class/2").text
-    assert 'value="40"' in teacher.get("/class/1").text    # room default used, other class untouched
 
 
 def test_new_qr_with_new_range(site, teacher):
@@ -114,7 +113,7 @@ def test_new_qr_with_new_range(site, teacher):
     post(teacher, "/class/1/range", page="/class/1", radius=5)      # out of limits, ignored
     assert mark(c, t, lat=away).status_code == 403
     post(teacher, "/class/1/range", page="/class/1", radius=100)
-    assert c.get(old[old.index("/a/"):]).status_code == 410
+    assert teacher.get("/class/1/live").json["link"] == old             # the QR code stays the same
     c, t = scan(site, teacher)
     assert mark(c, t, lat=away).json["ok"]
     post(teacher, "/class/1/range", page="/class/1", radius=20)
@@ -169,15 +168,33 @@ def test_excel_import(teacher):
     assert "old .xls" in upload(teacher, b"\xd0\xcf\x11\xe0", "s.xls")
 
 
-def test_old_qr_and_old_ticket(site, teacher, monkeypatch):
+def test_qr_is_permanent(site, teacher, monkeypatch):
     link = teacher.get("/class/1/live").json["link"]
+    path = link[link.index("/q/"):]
     c, t = scan(site, teacher)
     real = time.time
-    monkeypatch.setattr(time, "time", lambda: real() + 31)
-    assert c.get(link[link.index("/a/"):]).status_code == 410
-    assert mark(c, t).json["ok"]
-    monkeypatch.setattr(time, "time", lambda: real() + 400)
-    assert mark(c, t).status_code == 410
+    monkeypatch.setattr(time, "time", lambda: real() + 500)
+    assert c.get(path).status_code == 200 and mark(c, t).json["ok"]
+    monkeypatch.setattr(time, "time", lambda: real() + 700)             # the 10 minutes are over
+    assert c.get(path).status_code == 410
+    start(teacher, minutes="")                                          # the next class, with no closing time
+    monkeypatch.setattr(time, "time", lambda: real() + 20 * 86400)
+    live = teacher.get("/class/2/live").json
+    assert live["link"] == link and live["no_end"]
+    assert 'data-url="/a/2"' in c.get(path).text
+    assert "<svg" in teacher.get("/batches/1/qr").text
+    monkeypatch.setattr(time, "time", real)
+    assert c.get(path[:-1] + ("0" if path[-1] != "0" else "1")).status_code == 404
+    assert mark(c, t + "x").status_code == 410
+
+
+def test_one_open_class_for_each_batch(site, teacher):
+    link = teacher.get("/class/1/live").json["link"]
+    start(teacher, minutes="")
+    assert teacher.get("/class/1/live").json["left"] == 0
+    post(teacher, "/class/1/time", page="/class/1", action="open")
+    assert teacher.get("/class/2/live").json["left"] == 0
+    assert 'data-url="/a/1"' in site.test_client().get(link[link.index("/q/"):]).text
 
 
 def test_ticket_forged_missing_or_closed(site, teacher):
@@ -194,7 +211,7 @@ def test_flags_a_new_phone(site, teacher):
     start(teacher)
     c2 = site.test_client()
     link = teacher.get("/class/2/live").json["link"]
-    t2 = re.search(r'data-ticket="([^"]+)"', c2.get(link[link.index("/a/"):]).text).group(1)
+    t2 = re.search(r'data-ticket="([^"]+)"', c2.get(link[link.index("/q/"):]).text).group(1)
     assert mark(c2, t2).status_code == 410             # ticket belongs to class 2
     r = c2.post("/a/2", json=dict(ticket=t2, student=1, lat=LAT, lng=LNG, accuracy=5))
     assert r.json["ok"]
@@ -258,7 +275,7 @@ def test_https_link_behind_proxy(site, teacher):
     token = re.search(r'name="csrf" value="(\w+)"', c.get("/login", **proxy).text).group(1)
     c.post("/login", data=dict(csrf=token, password="longpass1"), **proxy)
     link = c.get("/class/1/live", **proxy).json["link"]
-    assert link.startswith("https://abc.trycloudflare.com/a/1?t=")
+    assert link.startswith("https://abc.trycloudflare.com/q/1/1/")
 
 
 def test_removing_things_removes_their_marks(site, teacher):
@@ -283,7 +300,7 @@ def test_two_phones_at_once_give_one_mark(site, teacher):
 def test_every_copy_of_the_site_shares_secrets_and_lockout(site, teacher, monkeypatch):
     other = appmod.create_app(URI, dbname(site))
     link = teacher.get("/class/1/live").json["link"]
-    page = other.test_client().get(link[link.index("/a/"):])
+    page = other.test_client().get(link[link.index("/q/"):])
     assert page.status_code == 200
     for app in [site, other] * 4:
         post(app.test_client(), "/login", password="no")
@@ -302,6 +319,162 @@ def test_wrong_database_link_explains_itself(monkeypatch, uri, hint):
     monkeypatch.delenv("MONGODB_URI", raising=False)
     r = appmod.create_app(uri).test_client().get("/")
     assert r.status_code == 503 and hint in r.text
+
+
+PASSWORDS = {}
+
+
+def start_dynamic(site, c, **data):
+    """Give every student a login and start Dynamic QR. Returns the class number."""
+    text = c.post("/batches/1/logins", data={"csrf": csrf(c, "/batches/1"), "all": "1"}).text
+    PASSWORDS.update((row.split(",")[0], row.split(",")[4]) for row in text.splitlines()[1:])
+    return int(start(c, mode="dynamic", room="", radius="", **data).location.rsplit("/", 1)[1])
+
+
+def pupil(site, roll="1"):
+    c = site.test_client()
+    r = post(c, "/student/login", roll=roll, password=PASSWORDS[roll])
+    assert r.location == "/student"
+    return c
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Time that stands still at the start of a QR slot until a test moves it."""
+    class Clock:
+        now = (int(time.time() // appmod.QR_ROTATE_SECONDS) + 1) * appmod.QR_ROTATE_SECONDS
+    monkeypatch.setattr(time, "time", lambda: Clock.now)
+    return Clock
+
+
+def codes(c, kid):
+    return [x["link"][x["link"].index("/e/"):] for x in c.get(f"/class/{kid}/live").json["codes"]]
+
+
+def do_scan(c, path):
+    return c.post("/student/scan", data={"csrf": csrf(c, "/student"), "token": path[3:]})
+
+
+def test_qr_token_life(site, teacher, clock):
+    kid = start_dynamic(site, teacher)
+    c = pupil(site)
+    now, following = codes(teacher, kid)
+    assert now != following and codes(teacher, kid) == [now, following]
+    assert do_scan(c, following).status_code == 410        # not its turn yet
+    clock.now += 2.9
+    assert do_scan(c, now).json["ok"]
+    clock.now += 0.2                                        # 3.1 seconds old
+    late = pupil(site, "2")
+    assert do_scan(late, now).status_code == 410 and late.get(now).status_code == 410
+    assert late.get(f"/student/attend/{kid}").status_code == 403
+    clock.now += 1.9                                        # 5 seconds: the next code, and only that one
+    assert do_scan(late, now).status_code == 410
+    assert codes(teacher, kid)[0] == following
+    assert do_scan(late, following).json["ok"]
+    assert do_scan(c, "/e/" + "A" * 22).status_code == 410 and do_scan(c, "/e/").status_code == 410
+
+
+def test_entry_survives_new_codes_and_marks_once(site, teacher, clock):
+    kid = start_dynamic(site, teacher)
+    c = pupil(site)
+    url = do_scan(c, codes(teacher, kid)[0]).json["url"]
+    clock.now += 60                                         # twelve codes later
+    page = c.get(url)
+    assert all(x in page.text for x in ("Anu", "CN", "2024", "Mark Attendance"))
+    assert teacher.get(f"/class/{kid}/live").json["waiting"] == 1
+    assert "Successfully Marked" in c.post(url, data={"csrf": csrf(c, url)}, follow_redirects=True).text
+    assert c.post(url, data={"csrf": csrf(c, "/student")}).status_code == 409
+    live = teacher.get(f"/class/{kid}/live").json
+    assert live["waiting"] == 0 and live["marks"]["1"]["how"] == "Scanned the changing QR"
+    d = pupil(site, "2")                                    # a second student on the first one's phone
+    d.set_cookie("device", c.get_cookie("device").value)
+    url = do_scan(d, codes(teacher, kid)[0]).json["url"]
+    assert "This phone already marked" in d.post(url, data={"csrf": csrf(d, url)}).text
+
+
+def test_entry_is_personal_and_expires(site, teacher, clock):
+    kid = start_dynamic(site, teacher, minutes="")
+    c = pupil(site)
+    url = do_scan(c, codes(teacher, kid)[0]).json["url"]
+    assert site.test_client().get(url).location == "/student/login"
+    other = pupil(site, "2")
+    assert other.get(url).status_code == 403                # logged in, but never scanned
+    assert other.post(url, data={"csrf": csrf(other, "/student")}).status_code == 403
+    second = pupil(site)                                    # same student elsewhere, without the entry token
+    assert second.get(url).status_code == 403
+    assert c.get(url).status_code == 200
+    clock.now += appmod.ACCESS_MINUTES * 60 + 60
+    assert c.get(url).status_code == 403
+
+
+def test_closing_ends_access(site, teacher, clock):
+    kid = start_dynamic(site, teacher)
+    c = pupil(site)
+    path = codes(teacher, kid)[0]
+    url = do_scan(c, path).json["url"]
+    post(teacher, f"/class/{kid}/time", page="/batches/1", action="close")
+    assert c.get(url).status_code == 410
+    assert c.post(url, data={"csrf": csrf(c, "/student")}).status_code == 410
+    assert do_scan(c, path).status_code == 410
+    post(teacher, f"/class/{kid}/time", page="/batches/1", action="open")
+    assert c.get(url).status_code == 403                    # must scan again
+
+
+def test_other_batch_cannot_enter(site, teacher, clock):
+    post(teacher, "/batches", college="Anna", name="B", yop="2029")
+    teacher.post("/batches/2/students", data={"csrf": csrf(teacher, "/batches/2"), "roll": "77", "name": "Out",
+                                              "dept": "IT", "section": "A"})
+    text = teacher.post("/batches/2/logins", data={"csrf": csrf(teacher, "/batches/2")}).text
+    PASSWORDS["77"] = text.splitlines()[1].split(",")[4]
+    kid = start_dynamic(site, teacher)
+    c = pupil(site, "77")
+    path = codes(teacher, kid)[0]
+    assert do_scan(c, path).status_code == 403 and c.get(path).status_code == 403
+    assert c.get(f"/student/attend/{kid}").status_code == 403
+
+
+def test_scan_first_then_log_in(site, teacher, clock):
+    kid = start_dynamic(site, teacher)
+    c = site.test_client()
+    assert c.get(codes(teacher, kid)[0]).location == "/student/login"
+    clock.now += 40
+    assert "accepted" in c.get("/student/login").text
+    r = post(c, "/student/login", roll="1", password=PASSWORDS["1"])
+    assert r.location == f"/student/attend/{kid}" and c.get(r.location).status_code == 200
+    late = site.test_client()
+    late.get(codes(teacher, kid)[0])
+    clock.now += appmod.SCAN_LOGIN_SECONDS + 1
+    assert post(late, "/student/login", roll="2", password=PASSWORDS["2"]).location == "/student"
+
+
+def test_modes_do_not_mix(site, teacher, clock):
+    link = teacher.get("/class/1/live").json["link"]
+    geo, t = scan(site, teacher)
+    assert start(teacher, mode="").location == "/batches/1/take"
+    kid = start_dynamic(site, teacher)
+    assert geo.get(link[link.index("/q/"):]).status_code == 410        # the permanent code does not open it
+    with site.app_context():
+        from itsdangerous import URLSafeTimedSerializer
+        forged = URLSafeTimedSerializer(site.config["SECRET_KEY"], salt="student-ticket").dumps(kid)
+    assert geo.post(f"/a/{kid}", json=dict(ticket=forged, student=1, lat=LAT, lng=LNG, accuracy=5)).status_code == 410
+    c = pupil(site)
+    assert c.get("/class/1").status_code == 302 and c.get("/batches").status_code == 302    # not a teacher
+    assert teacher.get("/student").location == "/student/login"
+
+
+def test_student_logins(site, teacher):
+    start_dynamic(site, teacher)
+    c = pupil(site)
+    assert "3 of 3 students can log in" in teacher.get("/batches/1").text
+    post(c, "/student/password", current=PASSWORDS["1"], password="mynewpass")
+    assert c.get("/student").status_code == 200
+    page = teacher.post("/students/1/login", data={"csrf": csrf(teacher, "/batches/1")}, follow_redirects=True).text
+    assert "New password for Anu" in page
+    assert c.get("/student").location == "/student/login"   # the old login ended
+    d = site.test_client()
+    for _ in range(8):
+        post(d, "/student/login", roll="1", password="mynewpass")
+    assert post(d, "/student/login", roll="1", password="x").status_code == 429
 
 
 def test_vercel_settings(monkeypatch):
@@ -344,7 +517,7 @@ def test_location_from_this_device(site, teacher):
     c = site.test_client()
     def scan2():
         link = teacher.get("/class/2/live").json["link"]
-        t = re.search(r'data-ticket="([^"]+)"', c.get(link[link.index("/a/"):]).text).group(1)
+        t = re.search(r'data-ticket="([^"]+)"', c.get(link[link.index("/q/"):]).text).group(1)
         return c.post("/a/2", json=dict(ticket=t, student=1, lat=LAT, lng=LNG, accuracy=65))
     assert scan2().status_code == 403
     post(teacher, "/class/2/place", page="/class/2", lat=LAT, lng=LNG, accuracy=8)

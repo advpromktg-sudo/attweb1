@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block title %}Student login{% endblock %}
+{% block main %}
+<h1>Student login</h1>
+{% if scanned %}<p class="notice live-now">QR code accepted. Log in now to enter the class.</p>{% endif %}
+<form method="post" class="stack panel">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Roll no <input name="roll" autocomplete="username" autocapitalize="characters" maxlength="80" required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="big">Log in</button>
+</form>
+<p class="hint">Your teacher gives you the first password.</p>
+<p class="hint"><a href="{{ url_for('login') }}">Teacher login</a></p>
+{% endblock %}

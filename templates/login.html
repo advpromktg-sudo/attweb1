@@ -8,5 +8,5 @@
   <button>Log in</button>
 </form>
 <p>{% if by_email %}<a href="{{ url_for('login') }}">Log in as admin</a>{% else %}<a href="{{ url_for('login', teacher=1) }}">Log in as another teacher</a>{% endif %}</p>
-<p class="hint">Students do not log in. Scan the QR code in your classroom.</p>
+<p class="hint">Student? <a href="{{ url_for('pupil_login') }}">Log in here</a>.</p>
 {% endblock %}

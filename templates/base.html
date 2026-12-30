@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='icon.svg') }}">
 <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+{% block head %}{% endblock %}
 </head>
 <body class="{{ 'app' if user else 'plain' }}">
 {% if user %}
@@ -21,6 +22,11 @@
   </nav>
   <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet">Log out</button></form>
 </aside>
+{% elif pupil %}
+<header class="pupil">
+  <a class="brand" href="{{ url_for('pupil_home') }}"><img src="{{ url_for('static', filename='icon.svg') }}" alt="" width="28" height="28">Attendance</a>
+  <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet">Log out</button></form>
+</header>
 {% endif %}
 <main>
 {% for m in get_flashed_messages() %}<p class="notice" role="status">{{ m }}</p>{% endfor %}

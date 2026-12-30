@@ -9,13 +9,21 @@
   <div><dt>Year of passing</dt><dd>{{ b.yop or 'Not set' }}</dd></div>
   <div><dt>Students</dt><dd>{{ students|length }}</dd></div>
   <div><dt>Created</dt><dd>{{ b.created_at|local('%d %b %Y') if b.created_at else 'Not saved' }}</dd></div>
+  <div><dt>Geo location QR</dt><dd><a href="{{ url_for('batch_qr', bid=b.id) }}">Show or print</a></dd></div>
   <div><dt>Past classes</dt><dd><a href="{{ url_for('report', bid=b.id) }}">Attendance report</a></dd></div>
 </dl>
-<div class="top"><h2>Students</h2><button class="{{ 'second' if students }}" data-open="add">Add student</button></div>
+{% if can_edit and students %}{% set ready = students|selectattr('pw', 'defined')|list|length %}
+<section class="panel logins" id="logins">
+  <div class="top"><div><h2>Student logins</h2><p class="hint">{{ ready }} of {{ students|length }} students can log in. Needed for Dynamic QR.</p></div>
+  {% if ready < students|length %}<form method="post" action="{{ url_for('logins_create', bid=b.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second">Create logins and download</button></form>{% endif %}</div>
+  <p class="hint">The file has the first passwords. It is shown only once, so keep it safe and give each student only their own.</p>
+  {% if ready %}<details><summary>Lost the file?</summary><form method="post" action="{{ url_for('logins_create', bid=b.id) }}" data-confirm="Make new passwords for all {{ students|length }} students? Their old passwords stop working."><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="all" value="1"><button class="quiet danger">Make new passwords for everyone and download</button></form></details>{% endif %}
+</section>{% endif %}
+<div class="top heading"><h2>Students</h2><button class="{{ 'second' if students }}" data-open="add">Add student</button></div>
 {% if students %}<div class="sheet"><table class="people">
   <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th><span class="hide">Delete</span></th></tr></thead>
   {% for s in students %}<tr><td>{{ s.roll }}</td><td class="who">{{ s.name }}</td><td>{{ s.dept }}</td><td>{{ s.section }}</td>
-  <td class="act">{% if can_edit %}<form method="post" action="{{ url_for('student_delete', sid=s.id) }}" data-confirm="Delete {{ s.name }} ({{ s.roll }}) and their attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger" aria-label="Delete {{ s.name }}">Delete</button></form>{% endif %}</td></tr>{% endfor %}
+  <td class="act">{% if can_edit %}<form method="post" action="{{ url_for('login_reset', sid=s.id) }}" data-confirm="Make a new password for {{ s.name }}? The old one stops working."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet" aria-label="Reset login of {{ s.name }}">Reset login</button></form><form method="post" action="{{ url_for('student_delete', sid=s.id) }}" data-confirm="Delete {{ s.name }} ({{ s.roll }}) and their attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger" aria-label="Delete {{ s.name }}">Delete</button></form>{% endif %}</td></tr>{% endfor %}
 </table></div>{% else %}<p class="blank">No students yet. Add them one by one or upload a file, then you can take attendance.</p>{% endif %}
 {% if can_edit %}<form class="end" method="post" action="{{ url_for('batch_delete', bid=b.id) }}" data-confirm="Delete {{ b.name }}, its students and all its attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Delete this batch</button></form>{% endif %}
 

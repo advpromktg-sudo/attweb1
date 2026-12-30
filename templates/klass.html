@@ -4,23 +4,33 @@
 <p class="back"><a href="{{ url_for('batch', bid=k.batch_id) }}">{{ k.batch }}</a></p>
 <h1>{{ k.subject }}</h1>
 <p class="hint">{{ k.opened_at|local }}</p>
-{% if is_open and bad_link %}<p class="notice">Student phones cannot use this address. Phones share GPS only with an https site, so open this site through its https link. The README shows how.</p>{% endif %}
-<div class="live" id="live" data-url="{{ url_for('klass_live', kid=k.id) }}" data-open="{{ 1 if is_open else 0 }}">
-  {% if is_open %}<div class="qr" id="qr" role="img" aria-label="Attendance QR code"></div>{% endif %}
+{% if is_open and bad_link %}<p class="notice">Student phones cannot use this address. Phones share GPS and the camera only with an https site, so open this site through its https link. The README shows how.</p>{% endif %}
+<div class="live" id="live" data-url="{{ url_for('klass_live', kid=k.id) }}" data-open="{{ 1 if is_open else 0 }}" data-total="{{ roster|length }}">
+  {% if is_open %}<div class="code">
+    <div class="qr" id="qr" role="img" aria-label="Attendance QR code"></div>
+    {% if dynamic %}<div class="timer"><p id="timer">Getting the first code…</p><div class="bar"><i id="bar"></i></div></div>{% endif %}
+  </div>{% endif %}
   <div>
     <p class="count"><span id="present">{{ present }}</span> of {{ roster|length }}<small>present</small></p>
-    {% if is_open %}<p class="how">Turn on GPS, then scan this code with your phone camera.</p>
-    <p>Closes in <strong id="left">…</strong></p>
+    {% if dynamic %}<dl class="stats">
+      <div><dt>Scanned, not marked yet</dt><dd id="waiting">0</dd></div>
+      <div><dt>Absent</dt><dd id="absent">{{ roster|length - present }}</dd></div>
+      <div><dt>Attendance</dt><dd id="percent">{{ (100 * present / roster|length)|round|int if roster else 0 }}%</dd></div>
+    </dl>{% endif %}
+    {% if is_open %}<p class="how">{% if dynamic %}Log in on your phone, press Scan QR code, and point it here.{% else %}Turn on GPS, then scan this code with your phone camera.{% endif %}</p>
+    {% if dynamic %}<p class="hint">Student page: <strong>{{ url_for("pupil_login", _external=True)|replace("https://", "")|replace("http://", "") }}</strong></p>{% endif %}
+    <p><span id="closing">{{ "Open until you close it" if no_end else "Closing time" }}</span></p>
     <p class="notice" id="offline" hidden>Connection lost. Trying again.</p>{% else %}<p>Attendance is closed.</p>{% endif %}
     <div class="actions">
-      <form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="extend">{{ 'Add 5 minutes' if is_open else 'Open again for 5 minutes' }}</button></form>
+      {% if is_open and not no_end %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="extend">Add 5 minutes</button></form>{% endif %}
+      {% if not is_open %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="open">Open again</button></form>{% endif %}
       {% if is_open %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="close">Close now</button></form>{% endif %}
       <a class="button second" href="{{ url_for('klass_csv', kid=k.id) }}">Download CSV</a>
     </div>
-    {% if is_open %}<form method="post" class="inline" action="{{ url_for('klass_range', kid=k.id) }}">
+    {% if is_open and not dynamic %}<form method="post" class="inline" action="{{ url_for('klass_range', kid=k.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label>Location range (metres) <input name="radius" type="number" min="10" max="10000" value="{{ k.radius }}" required></label>
-      <button class="second">New QR with this range</button>
+      <button class="second">Save range</button>
     </form>
     <form method="post" id="move" action="{{ url_for('klass_place', kid=k.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="lat"><input type="hidden" name="lng"><input type="hidden" name="accuracy">

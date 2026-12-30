@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Scan QR code{% endblock %}
+{% block head %}<script src="{{ url_for('static', filename='jsQR.js') }}" defer></script>{% endblock %}
+{% block main %}
+<h1>{{ pupil.name }}</h1>
+<p class="hint">{{ pupil.roll }}, {{ b.name }}</p>
+{% if inside %}<p class="notice live-now">You are already in {{ inside.subject }}. You do not need to scan again.</p>
+<p><a class="button big wide" href="{{ url_for('pupil_attend', kid=inside.id) }}">Continue to attendance</a></p>{% endif %}
+<div class="panel scan" id="scan" data-url="{{ url_for('pupil_scan') }}" data-csrf="{{ csrf }}">
+  <div class="view" id="view" hidden><video id="camera" playsinline muted></video></div>
+  <p class="place-line" id="scan-status" role="status">Point your camera at the QR code on the classroom screen.</p>
+  <button class="big wide {{ 'second' if inside }}" id="scan-start">Scan QR code</button>
+</div>
+<p class="hint"><a href="{{ url_for('pupil_password') }}">Change password</a></p>
+{% endblock %}
