@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block title %}Mark attendance{% endblock %}
 {% block main %}
-<div id="student" data-url="{{ url_for('student_mark', kid=k.id) }}" data-ticket="{{ ticket }}">
+<div id="student" data-url="{{ url_for('student_mark', kid=k.id) }}" data-ticket="{{ ticket }}" data-last="{{ last.id if last }}">
   <h1>{{ k.subject }}</h1>
   <p>{{ k.batch }}</p>
   <form class="stack panel" id="mark">

@@ -8,10 +8,9 @@
   <datalist id="subjects">{% for s in subjects %}<option value="{{ s }}"></option>{% endfor %}</datalist>
   <fieldset class="modes">
     <legend>How will students mark attendance?</legend>
-    <label><input type="radio" name="mode" value="dynamic" required><span><strong>Dynamic QR</strong><small>The code changes every {{ rotate|round(1)|string|replace('.0', '') }} seconds. Students log in, scan it and press Mark Attendance.</small></span></label>
+    <label><input type="radio" name="mode" value="dynamic" required><span><strong>Dynamic QR</strong><small>The code changes every {{ rotate|round(1)|string|replace('.0', '') }} seconds. Students scan it, choose their name and press Mark Attendance.</small></span></label>
     <label><input type="radio" name="mode" value="geo" required><span><strong>Geo location</strong><small>One permanent QR code. Students must be inside the location range.</small></span></label>
   </fieldset>
-  {% if no_login %}<p class="notice only-dynamic">{{ no_login }} student{{ ' has' if no_login == 1 else 's have' }} no login yet and cannot use Dynamic QR. <a href="{{ url_for('batch', bid=b.id) }}#logins">Create logins</a></p>{% endif %}
   <div class="only-geo stack">
     {% if rooms %}<label>Classroom <select name="room" id="room"><option value="" data-radius="40">Where I am now</option>{% for r in rooms %}<option value="{{ r.id }}" data-radius="{{ r.radius }}">{{ r.name }}</option>{% endfor %}</select></label>{% endif %}
     {% include "place.html" %}

@@ -30,7 +30,7 @@ def site(monkeypatch):
 
 
 def csrf(c, path):
-    return re.search(r'name="csrf" value="(\w+)"', c.get(path).text).group(1)
+    return re.search(r'csrf(?:" value)?="(\w+)"', c.get(path).text).group(1)
 
 
 def post(c, path, page=None, **data):
@@ -321,21 +321,8 @@ def test_wrong_database_link_explains_itself(monkeypatch, uri, hint):
     assert r.status_code == 503 and hint in r.text
 
 
-PASSWORDS = {}
-
-
-def start_dynamic(site, c, **data):
-    """Give every student a login and start Dynamic QR. Returns the class number."""
-    text = c.post("/batches/1/logins", data={"csrf": csrf(c, "/batches/1"), "all": "1"}).text
-    PASSWORDS.update((row.split(",")[0], row.split(",")[4]) for row in text.splitlines()[1:])
+def start_dynamic(c, **data):
     return int(start(c, mode="dynamic", room="", radius="", **data).location.rsplit("/", 1)[1])
-
-
-def pupil(site, roll="1"):
-    c = site.test_client()
-    r = post(c, "/student/login", roll=roll, password=PASSWORDS[roll])
-    assert r.location == "/student"
-    return c
 
 
 @pytest.fixture
@@ -355,16 +342,19 @@ def do_scan(c, path):
     return c.post("/student/scan", data={"csrf": csrf(c, "/student"), "token": path[3:]})
 
 
+def choose(c, url, sid, **kw):
+    return c.post(url, data={"csrf": csrf(c, "/student"), "student": sid}, **kw)
+
+
 def test_qr_token_life(site, teacher, clock):
-    kid = start_dynamic(site, teacher)
-    c = pupil(site)
+    kid = start_dynamic(teacher)
+    c, late = site.test_client(), site.test_client()
     now, following = codes(teacher, kid)
     assert now != following and codes(teacher, kid) == [now, following]
     assert do_scan(c, following).status_code == 410        # not its turn yet
     clock.now += 2.9
     assert do_scan(c, now).json["ok"]
     clock.now += 0.2                                        # 3.1 seconds old
-    late = pupil(site, "2")
     assert do_scan(late, now).status_code == 410 and late.get(now).status_code == 410
     assert late.get(f"/student/attend/{kid}").status_code == 403
     clock.now += 1.9                                        # 5 seconds: the next code, and only that one
@@ -374,107 +364,95 @@ def test_qr_token_life(site, teacher, clock):
     assert do_scan(c, "/e/" + "A" * 22).status_code == 410 and do_scan(c, "/e/").status_code == 410
 
 
-def test_entry_survives_new_codes_and_marks_once(site, teacher, clock):
-    kid = start_dynamic(site, teacher)
-    c = pupil(site)
-    url = do_scan(c, codes(teacher, kid)[0]).json["url"]
+def test_scan_choose_name_mark(site, teacher, clock):
+    kid = start_dynamic(teacher)
+    c = site.test_client()                                  # nothing but a scan: no account, no password
+    url = c.get(codes(teacher, kid)[0]).location
     clock.now += 60                                         # twelve codes later
-    page = c.get(url)
-    assert all(x in page.text for x in ("Anu", "CN", "2024", "Mark Attendance"))
+    page = c.get(url).text
+    assert all(x in page for x in ("Anu", "CN", "2024", "Mark Attendance")) and "selected" not in page
     assert teacher.get(f"/class/{kid}/live").json["waiting"] == 1
-    assert "Successfully Marked" in c.post(url, data={"csrf": csrf(c, url)}, follow_redirects=True).text
-    assert c.post(url, data={"csrf": csrf(c, "/student")}).status_code == 409
+    assert choose(c, url, "").status_code == 400 and choose(c, url, 999).status_code == 400
+    page = choose(c, url, 1, follow_redirects=True).text
+    assert "Successfully Marked" in page and "Anu" in page
+    assert choose(c, url, 2).status_code == 409             # one phone, one student
     live = teacher.get(f"/class/{kid}/live").json
-    assert live["waiting"] == 0 and live["marks"]["1"]["how"] == "Scanned the changing QR"
-    d = pupil(site, "2")                                    # a second student on the first one's phone
-    d.set_cookie("device", c.get_cookie("device").value)
+    assert live["waiting"] == 0 and list(live["marks"]) == ["1"]
+    assert live["marks"]["1"]["how"] == "Scanned the changing QR"
+    d = site.test_client()                                  # another phone, the same name
     url = do_scan(d, codes(teacher, kid)[0]).json["url"]
-    assert "This phone already marked" in d.post(url, data={"csrf": csrf(d, url)}).text
+    r = choose(d, url, 1)
+    assert r.status_code == 409 and "already marked present" in r.text
+    assert choose(d, url, 2).status_code == 302
 
 
-def test_entry_is_personal_and_expires(site, teacher, clock):
-    kid = start_dynamic(site, teacher, minutes="")
-    c = pupil(site)
+def test_browser_remembers_the_name(site, teacher, clock):
+    first = start_dynamic(teacher)
+    c = site.test_client()
+    choose(c, do_scan(c, codes(teacher, first)[0]).json["url"], 2)
+    clock.now += 86400
+    second = start_dynamic(teacher)
+    url = do_scan(c, codes(teacher, second)[0]).json["url"]
+    page = c.get(url).text
+    assert re.search(r'<option value="2" selected>', page) and "Welcome back" in page
+    assert "Welcome back" in c.get("/student").text
+    c.set_cookie("student", "3")                            # a made up cookie shows nobody
+    assert "Welcome back" not in c.get("/student").text
+
+
+def test_geo_remembers_the_name(site, teacher):
+    c, t = scan(site, teacher)
+    r = c.post("/a/1", json=dict(ticket=t, student=1, lat=LAT, lng=LNG, accuracy=5))
+    assert r.status_code == 200
+    link = teacher.get("/class/1/live").json["link"]
+    assert 'data-last="1"' in c.get(link[link.index("/q/"):]).text
+
+
+def test_entry_belongs_to_one_phone_and_expires(site, teacher, clock):
+    kid = start_dynamic(teacher, minutes="")
+    c, other = site.test_client(), site.test_client()
     url = do_scan(c, codes(teacher, kid)[0]).json["url"]
-    assert site.test_client().get(url).location == "/student/login"
-    other = pupil(site, "2")
-    assert other.get(url).status_code == 403                # logged in, but never scanned
-    assert other.post(url, data={"csrf": csrf(other, "/student")}).status_code == 403
-    second = pupil(site)                                    # same student elsewhere, without the entry token
-    assert second.get(url).status_code == 403
+    assert other.get(url).status_code == 403 and choose(other, url, 1).status_code == 403
+    other.set_cookie("device", c.get_cookie("device").value)
+    assert other.get(url).status_code == 403                # the phone id alone is not enough
     assert c.get(url).status_code == 200
     clock.now += appmod.ACCESS_MINUTES * 60 + 60
-    assert c.get(url).status_code == 403
+    assert c.get(url).status_code == 403 and choose(c, url, 1).status_code == 403
 
 
 def test_closing_ends_access(site, teacher, clock):
-    kid = start_dynamic(site, teacher)
-    c = pupil(site)
+    kid = start_dynamic(teacher)
+    c = site.test_client()
     path = codes(teacher, kid)[0]
     url = do_scan(c, path).json["url"]
     post(teacher, f"/class/{kid}/time", page="/batches/1", action="close")
-    assert c.get(url).status_code == 410
-    assert c.post(url, data={"csrf": csrf(c, "/student")}).status_code == 410
+    assert c.get(url).status_code == 410 and choose(c, url, 1).status_code == 410
     assert do_scan(c, path).status_code == 410
     post(teacher, f"/class/{kid}/time", page="/batches/1", action="open")
     assert c.get(url).status_code == 403                    # must scan again
 
 
-def test_other_batch_cannot_enter(site, teacher, clock):
+def test_other_batch_name_is_refused(site, teacher, clock):
     post(teacher, "/batches", college="Anna", name="B", yop="2029")
     teacher.post("/batches/2/students", data={"csrf": csrf(teacher, "/batches/2"), "roll": "77", "name": "Out",
                                               "dept": "IT", "section": "A"})
-    text = teacher.post("/batches/2/logins", data={"csrf": csrf(teacher, "/batches/2")}).text
-    PASSWORDS["77"] = text.splitlines()[1].split(",")[4]
-    kid = start_dynamic(site, teacher)
-    c = pupil(site, "77")
-    path = codes(teacher, kid)[0]
-    assert do_scan(c, path).status_code == 403 and c.get(path).status_code == 403
-    assert c.get(f"/student/attend/{kid}").status_code == 403
-
-
-def test_scan_first_then_log_in(site, teacher, clock):
-    kid = start_dynamic(site, teacher)
+    kid = start_dynamic(teacher)
     c = site.test_client()
-    assert c.get(codes(teacher, kid)[0]).location == "/student/login"
-    clock.now += 40
-    assert "accepted" in c.get("/student/login").text
-    r = post(c, "/student/login", roll="1", password=PASSWORDS["1"])
-    assert r.location == f"/student/attend/{kid}" and c.get(r.location).status_code == 200
-    late = site.test_client()
-    late.get(codes(teacher, kid)[0])
-    clock.now += appmod.SCAN_LOGIN_SECONDS + 1
-    assert post(late, "/student/login", roll="2", password=PASSWORDS["2"]).location == "/student"
+    url = do_scan(c, codes(teacher, kid)[0]).json["url"]
+    assert "Out (77)" not in c.get(url).text and choose(c, url, 4).status_code == 400
 
 
 def test_modes_do_not_mix(site, teacher, clock):
     link = teacher.get("/class/1/live").json["link"]
     geo, t = scan(site, teacher)
     assert start(teacher, mode="").location == "/batches/1/take"
-    kid = start_dynamic(site, teacher)
+    kid = start_dynamic(teacher)
     assert geo.get(link[link.index("/q/"):]).status_code == 410        # the permanent code does not open it
     with site.app_context():
         from itsdangerous import URLSafeTimedSerializer
         forged = URLSafeTimedSerializer(site.config["SECRET_KEY"], salt="student-ticket").dumps(kid)
     assert geo.post(f"/a/{kid}", json=dict(ticket=forged, student=1, lat=LAT, lng=LNG, accuracy=5)).status_code == 410
-    c = pupil(site)
-    assert c.get("/class/1").status_code == 302 and c.get("/batches").status_code == 302    # not a teacher
-    assert teacher.get("/student").location == "/student/login"
-
-
-def test_student_logins(site, teacher):
-    start_dynamic(site, teacher)
-    c = pupil(site)
-    assert "3 of 3 students can log in" in teacher.get("/batches/1").text
-    post(c, "/student/password", current=PASSWORDS["1"], password="mynewpass")
-    assert c.get("/student").status_code == 200
-    page = teacher.post("/students/1/login", data={"csrf": csrf(teacher, "/batches/1")}, follow_redirects=True).text
-    assert "New password for Anu" in page
-    assert c.get("/student").location == "/student/login"   # the old login ended
-    d = site.test_client()
-    for _ in range(8):
-        post(d, "/student/login", roll="1", password="mynewpass")
-    assert post(d, "/student/login", roll="1", password="x").status_code == 429
+    assert geo.get("/class/1").status_code == 302 and geo.get("/batches").status_code == 302
 
 
 def test_vercel_settings(monkeypatch):

@@ -2,7 +2,7 @@
 
 The teacher chooses one of two ways each time:
 
-- **Dynamic QR:** the QR code changes every 5 seconds. Students log in, scan it, and press Mark Attendance.
+- **Dynamic QR:** the QR code changes every 5 seconds. Students scan it, choose their name, and press Mark Attendance.
 - **Geo location:** one permanent QR code. Students turn on GPS, scan it, choose department, section and name, and are marked only if their phone is in the classroom.
 
 It runs on Vercel and keeps all data in MongoDB Atlas.
@@ -76,10 +76,10 @@ It prints the address. This uses the same data as the online site if the link is
 
 ### Dynamic QR
 
-1. Do this once: on the batch page press **Create logins and download**. The file has the roll no and first password of each student. It is shown only once, because the site keeps only a scrambled form. Give each student only their own. "Reset login" beside a name makes a new password.
-2. Start attendance and put the screen on the projector. Each code is shown for 3 seconds with a countdown, then covered until the next one.
-3. Students open `https://YOUR-PROJECT.vercel.app/student`, log in, press **Scan QR code** and point at the screen. Ask them to log in before class.
-4. After one good scan the student is in. The code can change any number of times, and they can still press **Mark Attendance**. This access ends after 60 minutes, or when you close attendance.
+1. Start attendance and put the screen on the projector. Each code is shown for 3 seconds with a countdown, then covered until the next one.
+2. Students open `https://YOUR-PROJECT.vercel.app/student`, press **Scan QR code** and point at the screen. There is no password.
+3. After one good scan the phone is in. The code can change any number of times, and the student can still choose their name and press **Mark Attendance**. This access ends after 60 minutes, or when you close attendance.
+4. The browser remembers the name. Next time it is already chosen.
 
 ### Geo location
 
@@ -96,10 +96,10 @@ In both, fix mistakes with "Mark present" or "Mark absent". Past classes and per
 | Sending a photo of the QR code to a friend | The QR code is permanent, so the photo works while attendance is open, but the friend fails the GPS check outside the range. |
 | Marking attendance from outside | The server measures the distance and refuses. |
 | One phone marking several friends | Refused for that class. |
-| Clearing cookies or using a private window to mark a friend | Works if the student is in the room, but the teacher sees "Different phone from last time" if the friend has marked before. |
+| Clearing cookies or using a private window to mark a friend | Works after a good scan or inside the range, but the teacher sees "Different phone from last time" if the friend has marked before. |
 | Dynamic QR: sending a photo of the code | The code is dead 3 seconds after it appears, so the photo is too late. |
 | Dynamic QR: showing the screen to a friend on a live video call | **Not stopped.** Dynamic QR does not check location. Compare the live count with the people in the room. |
-| Dynamic QR: giving a friend your password | The friend's phone can mark only one student in a class. |
+| Choosing a friend's name | There is no password, so a name alone proves nothing. One phone can mark only one student in a class, and the teacher sees "Different phone from last time" or "Phone used by another student before". |
 | A fake GPS app | **Not stopped.** A website cannot detect it. With a permanent QR code this also works from home, so close attendance after class. Compare the live count with the number of people in the room. |
 
 ## Settings (environment variables)

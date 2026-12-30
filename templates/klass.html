@@ -17,8 +17,8 @@
       <div><dt>Absent</dt><dd id="absent">{{ roster|length - present }}</dd></div>
       <div><dt>Attendance</dt><dd id="percent">{{ (100 * present / roster|length)|round|int if roster else 0 }}%</dd></div>
     </dl>{% endif %}
-    {% if is_open %}<p class="how">{% if dynamic %}Log in on your phone, press Scan QR code, and point it here.{% else %}Turn on GPS, then scan this code with your phone camera.{% endif %}</p>
-    {% if dynamic %}<p class="hint">Student page: <strong>{{ url_for("pupil_login", _external=True)|replace("https://", "")|replace("http://", "") }}</strong></p>{% endif %}
+    {% if is_open %}<p class="how">{% if dynamic %}Open the page below on your phone, press Scan QR code, and point it here.{% else %}Turn on GPS, then scan this code with your phone camera.{% endif %}</p>
+    {% if dynamic %}<p class="hint">Student page: <strong>{{ url_for("pupil_home", _external=True)|replace("https://", "")|replace("http://", "") }}</strong></p>{% endif %}
     <p><span id="closing">{{ "Open until you close it" if no_end else "Closing time" }}</span></p>
     <p class="notice" id="offline" hidden>Connection lost. Trying again.</p>{% else %}<p>Attendance is closed.</p>{% endif %}
     <div class="actions">

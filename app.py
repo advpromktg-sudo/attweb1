@@ -22,7 +22,7 @@ import segno
 from markupsafe import Markup, escape
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect,
                    render_template, request, session, url_for)
-from itsdangerous import BadSignature, URLSafeTimedSerializer
+from itsdangerous import BadSignature, URLSafeSerializer, URLSafeTimedSerializer
 from pymongo import MongoClient, ReturnDocument, UpdateOne
 from pymongo.errors import (ConfigurationError, DuplicateKeyError, InvalidURI, OperationFailure,
                             PyMongoError, ServerSelectionTimeoutError)
@@ -39,8 +39,7 @@ MIN_PASSWORD = 8
 QR_ROTATE_SECONDS = float(os.environ.get("QR_ROTATE_SECONDS") or 5)      # a new code this often
 QR_VALID_SECONDS = min(float(os.environ.get("QR_VALID_SECONDS") or 3), QR_ROTATE_SECONDS)
 ACCESS_MINUTES = float(os.environ.get("ACCESS_MINUTES") or 60)           # how long a scan lets a student in
-SCAN_LOGIN_SECONDS = 180                                                 # scanned first: time left to log in
-CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"                         # no letters that look alike
+
 LOCK_SECONDS = 900       # wrong passwords are counted for this long
 
 BY_CLASS = [("dept", 1), ("section", 1), ("roll", 1)]
@@ -95,13 +94,13 @@ class Store:
         self.batch.create_index([("college", 1), ("name", 1), ("yop", 1)], unique=True)
         self.student.create_index([("batch_id", 1), ("roll", 1)], unique=True)
         self.klass.create_index([("teacher_id", 1), ("opened_at", -1)])
-        self.student.create_index("roll")
+        # Students had passwords in one earlier version.
+        self.student.update_many({"pw": {"$exists": True}}, {"$unset": {"pw": ""}})
         self.klass.create_index("batch_id")
-        # Dynamic QR: "qr" holds the changing codes, "entry" the students who scanned one in time.
+        # Dynamic QR: "qr" holds the changing codes, "entry" the phones that scanned one in time.
         self.qr.create_index("token", unique=True)
         self.qr.create_index("at", expireAfterSeconds=300)
         self.entry.create_index("klass_id")
-        self.entry.create_index("student_id")
         self.entry.create_index("expires_at", expireAfterSeconds=0)
         # A mark's _id is "class:student", so a student is counted once. This index allows a phone once.
         self.mark.create_index([("klass_id", 1), ("device", 1)], unique=True,
@@ -281,15 +280,10 @@ def create_app(uri=None, db_name=None):
 
     @app.before_request
     def load_user():
-        g.now, g.user, g.pupil = time.time(), None, None
-        if request.endpoint in ("static", "student_page", "student_mark"):
-            pass                                        # these never need an account
-        elif (request.endpoint or "").startswith("pupil_"):
-            s = find("student", session.get("sid"))
-            # A new password ends the old logins.
-            if s and s.get("pw") and hmac.compare_digest(session.get("spw", "").encode(), s["pw"][-12:].encode()):
-                g.pupil = s
-        elif "uid" in session:
+        g.now, g.user = time.time(), None
+        # Student pages never need an account.
+        if request.endpoint not in ("static", "student_page", "student_mark") and "uid" in session \
+                and not (request.endpoint or "").startswith("pupil_"):
             g.user = find("teacher", session["uid"])
         # The student POST is protected by its signed ticket instead.
         if request.method == "POST" and request.endpoint != "student_mark":
@@ -301,7 +295,7 @@ def create_app(uri=None, db_name=None):
     def inject():
         if "csrf" not in session:
             session["csrf"] = secrets.token_hex(16)
-        return {"user": g.get("user"), "pupil": g.get("pupil"), "csrf": session["csrf"]}
+        return {"user": g.get("user"), "csrf": session["csrf"]}
 
     @app.after_request
     def headers(resp):
@@ -412,9 +406,8 @@ def create_app(uri=None, db_name=None):
 
     @app.post("/logout")
     def logout():
-        to = "pupil_login" if "sid" in session else "login"
         session.clear()
-        return redirect(url_for(to))
+        return redirect(url_for("login"))
 
     @app.route("/account", methods=["GET", "POST"])
     @teacher_only
@@ -572,43 +565,8 @@ def create_app(uri=None, db_name=None):
         s = find("student", sid) or abort(404)
         owned(get_batch(s["batch_id"]))
         store.mark.delete_many({"student_id": sid})
-        store.entry.delete_many({"student_id": sid})
         store.student.delete_one({"_id": sid})
         flash(f"{s['name']} removed.")
-        return redirect(url_for("batch", bid=s["batch_id"]))
-
-    # ---------- student logins (needed for Dynamic QR) ----------
-    def new_code():
-        return "".join(secrets.choice(CODE_LETTERS) for _ in range(8))
-
-    def code_hash(code):
-        # The codes are random, so a lighter hash is enough and a whole batch stays quick.
-        return generate_password_hash(code, method="scrypt:16384:8:1")
-
-    @app.post("/batches/<int:bid>/logins")
-    @teacher_only
-    def logins_create(bid):
-        """Make first passwords and send them once as a CSV. Only their hashes are kept."""
-        b = owned(get_batch(bid))
-        everyone = request.form.get("all") == "1"
-        need = [s for s in students_of(bid) if everyone or not s.get("pw")]
-        if not need:
-            flash("Every student already has a login. Use Reset login for one student.")
-            return redirect(url_for("batch", bid=bid))
-        made = [(s, new_code()) for s in need]
-        store.student.bulk_write([UpdateOne({"_id": s["id"]}, {"$set": {"pw": code_hash(code)}}) for s, code in made])
-        site = (base_url or request.url_root.rstrip("/")) + url_for("pupil_login")
-        return csv_file(f"{b['name']}_student_logins", ["Roll no", "Name", "Dept", "Section", "Password", "Login page"],
-                        [[s["roll"], s["name"], s["dept"], s["section"], code, site] for s, code in made])
-
-    @app.post("/students/<int:sid>/login")
-    @teacher_only
-    def login_reset(sid):
-        s = find("student", sid) or abort(404)
-        owned(get_batch(s["batch_id"]))
-        code = new_code()
-        store.student.update_one({"_id": sid}, {"$set": {"pw": code_hash(code)}})
-        flash(f"New password for {s['name']} ({s['roll']}): {code}")
         return redirect(url_for("batch", bid=s["batch_id"]))
 
     # ---------- taking attendance ----------
@@ -663,8 +621,8 @@ def create_app(uri=None, db_name=None):
                 close_others(bid, kid)
                 return redirect(url_for("klass", kid=kid))
             return redirect(url_for("take", bid=bid))
-        no_login = store.student.count_documents({"batch_id": bid, "pw": {"$exists": False}})
-        return render_template("take.html", b=b, no_login=no_login, rotate=QR_ROTATE_SECONDS, rooms=listed(store.room.find().sort("name", 1)),
+        return render_template("take.html", b=b, rotate=QR_ROTATE_SECONDS,
+                               rooms=listed(store.room.find().sort("name", 1)),
                                subjects=sorted(store.klass.distinct("subject", {"teacher_id": g.user["id"]})))
 
     def my_klass(kid):
@@ -769,8 +727,8 @@ def create_app(uri=None, db_name=None):
         if out["left"]:
             out["no_end"] = k["closes_at"] == NO_END
             if is_dynamic(k):
-                inside = {e["student_id"] for e in store.entry.find({"klass_id": kid}, {"student_id": 1})}
-                out["waiting"] = len(inside - set(out["marks"]))
+                inside = {e.get("device") for e in store.entry.find({"klass_id": kid}, {"device": 1})}
+                out["waiting"] = len(inside - {m["device"] for m in store.mark.find({"klass_id": kid}, {"device": 1})})
                 out["codes"] = slot_codes(kid, time.time())
                 out["rotate"], out["valid"] = QR_ROTATE_SECONDS * 1000, QR_VALID_SECONDS * 1000
             else:
@@ -898,20 +856,23 @@ def create_app(uri=None, db_name=None):
                                    text="Wait for your teacher to start it, then scan the same QR code again."), 410
         if is_dynamic(k):
             return render_template("message.html", title="This class uses the changing QR code",
-                                   text="Log in, then scan the code on the classroom screen.", student_link=True), 410
+                                   text="Scan the code on the classroom screen.", student_link=True), 410
         kid = k["id"]
         students = [{"id": r["id"], "name": r["name"], "roll": r["roll"], "dept": r["dept"],
                      "section": r["section"]} for r in students_of(k["batch_id"])]
-        resp = app.make_response(render_template("student.html", k=k, students=students,
+        resp = app.make_response(render_template("student.html", k=k, students=students, last=last_student(),
                                                  ticket=tickets().dumps(kid)))
         return with_device(resp)
 
     def with_device(resp):
         """Remember this phone, so that it can mark only one student in a class."""
         if not valid_device(request.cookies.get("device")):
-            resp.set_cookie("device", secrets.token_hex(16), max_age=400 * 86400, httponly=True,
-                            samesite="Lax", secure=request.is_secure or app.config["SESSION_COOKIE_SECURE"])
+            set_device(resp, secrets.token_hex(16))
         return resp
+
+    def set_device(resp, device):
+        resp.set_cookie("device", device, max_age=400 * 86400, httponly=True, samesite="Lax",
+                        secure=request.is_secure or app.config["SESSION_COOKIE_SECURE"])
 
     def valid_device(d):
         return bool(d and re.fullmatch(r"[0-9a-f]{32}", d))
@@ -951,7 +912,23 @@ def create_app(uri=None, db_name=None):
             return no(f"You are about {round(away)} m from {k['room_name']}. "
                       f"The allowed range is {k['radius']} m. Your GPS is accurate to {round(acc)} m.", 403)
         text, code = save_mark(k, student, device, distance=round(away), accuracy=round(acc))
-        return jsonify(ok=code == 200, text=text), code
+        resp = jsonify(ok=code == 200, text=text)
+        return (remember(resp, sid) if code == 200 else resp), code
+
+    def names():
+        return URLSafeSerializer(app.config["SECRET_KEY"], salt="last-student")
+
+    def remember(resp, sid):
+        """Keep the chosen name in this browser. It only fills in the name next time and proves nothing."""
+        resp.set_cookie("student", names().dumps(sid), max_age=400 * 86400, httponly=True, samesite="Lax",
+                        secure=request.is_secure or app.config["SESSION_COOKIE_SECURE"])
+        return resp
+
+    def last_student():
+        try:
+            return find("student", names().loads(request.cookies.get("student", "")))
+        except BadSignature:
+            return None
 
     def save_mark(k, student, device, distance=None, accuracy=None):
         """Save attendance once for each student and each phone. Returns a message and an HTTP code."""
@@ -983,77 +960,42 @@ def create_app(uri=None, db_name=None):
 
     # ---------- student side, Dynamic QR ----------
     # The QR code only opens the door. A scan in time creates an "entry" with its own secret token for that
-    # student, and from then on the entry is checked, never the QR code.
-    def pupil_only(view):
-        @wraps(view)
-        def wrapped(*a, **k):
-            if not g.pupil:
-                return redirect(url_for("pupil_login"))
-            return view(*a, **k)
-        return wrapped
-
+    # phone, and from then on the entry is checked, never the QR code. Students have no password.
     def token_hash(token):
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def admit(k):
-        """Give the logged in student access to this class. Returns a problem text, or None."""
-        if g.pupil["batch_id"] != k["batch_id"]:
-            return "This class is for another batch."
+    def admit(k, resp):
+        """Give this phone access to the class."""
+        device = request.cookies.get("device")
+        if not valid_device(device):
+            device = secrets.token_hex(16)
+            set_device(resp, device)
         token = secrets.token_urlsafe(32)
-        store.entry.replace_one({"_id": f"{k['id']}:{g.pupil['id']}"}, {
-            "klass_id": k["id"], "student_id": g.pupil["id"], "token": token_hash(token),
-            "expires_at": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_MINUTES)}, upsert=True)
+        store.entry.replace_one({"_id": f"{k['id']}:{device}"}, {
+            "klass_id": k["id"], "device": device, "token": token_hash(token),
+            "expires_at": datetime.fromtimestamp(g.now + ACCESS_MINUTES * 60, timezone.utc)}, upsert=True)
         session["entry"] = [k["id"], token]
-        return None
+        return resp
 
     def has_entry(kid):
-        held = session.get("entry") or [None, ""]
-        if held[0] != kid:
+        held, device = session.get("entry") or [None, ""], request.cookies.get("device")
+        if held[0] != kid or not valid_device(device):
             return False
-        e = store.entry.find_one({"_id": f"{kid}:{g.pupil['id']}"})
+        e = store.entry.find_one({"_id": f"{kid}:{device}"})
         return bool(e and hmac.compare_digest(e["token"], token_hash(held[1]))
                     and e["expires_at"].replace(tzinfo=timezone.utc).timestamp() > time.time())
 
-    @app.route("/student/login", methods=["GET", "POST"])
-    def pupil_login():
-        if request.method == "POST":
-            roll, pw = field("roll").upper(), request.form.get("password", "")
-            if throttled(f"student {roll}"):
-                flash("Too many wrong tries. Wait 15 minutes, or ask your teacher for a new password.")
-                return render_template("pupil_login.html"), 429
-            # The same roll no can exist in two batches, so the password decides which one it is.
-            found = [with_id(s) for s in store.student.find({"roll": roll, "pw": {"$exists": True}}).limit(5)]
-            tries = [s for s in found if check_password_hash(s["pw"], pw)]
-            if not found:
-                check_password_hash(dummy_hash, pw)
-            if not tries:
-                failed(f"student {roll}")
-                flash("Roll no or password is wrong.")
-                return with_device(app.make_response(render_template("pupil_login.html")))
-            scan = session.get("scan")
-            session.clear()
-            g.pupil = tries[0]
-            session.update(sid=g.pupil["id"], spw=g.pupil["pw"][-12:])
-            if scan and g.now - scan[1] < SCAN_LOGIN_SECONDS:
-                k = find("klass", scan[0])
-                if is_open(k):
-                    problem = admit(k)
-                    if not problem:
-                        return with_device(redirect(url_for("pupil_attend", kid=k["id"])))
-                    flash(problem)
-            return with_device(redirect(url_for("pupil_home")))
-        if g.pupil:
-            return redirect(url_for("pupil_home"))
-        return with_device(app.make_response(render_template("pupil_login.html", scanned="scan" in session)))
+    def mark_of_phone(kid):
+        device = request.cookies.get("device")
+        return store.mark.find_one({"klass_id": kid, "device": device}) if valid_device(device) else None
 
     @app.get("/student")
-    @pupil_only
     def pupil_home():
         held = session.get("entry")
         k = find("klass", held[0]) if held else None
-        inside = k if is_open(k) and has_entry(k["id"]) else None
+        inside = k if is_open(k) and has_entry(k["id"]) and not mark_of_phone(k["id"]) else None
         return with_device(app.make_response(render_template(
-            "pupil_home.html", b=find("batch", g.pupil["batch_id"]), inside=inside)))
+            "pupil_home.html", last=last_student(), inside=inside)))
 
     @app.get("/e/<token>")
     def pupil_enter(token):
@@ -1062,73 +1004,49 @@ def create_app(uri=None, db_name=None):
         if not k:
             return render_template("message.html", title="This QR code has expired", student_link=True,
                                    text="Scan the code that is on the classroom screen now."), 410
-        if not g.pupil:
-            session["scan"] = [k["id"], g.now]
-            return redirect(url_for("pupil_login"))
-        problem = admit(k)
-        if problem:
-            return render_template("message.html", title="You cannot enter this class", text=problem), 403
-        return redirect(url_for("pupil_attend", kid=k["id"]))
+        return admit(k, redirect(url_for("pupil_attend", kid=k["id"])))
 
     @app.post("/student/scan")
     def pupil_scan():
         """The same check for the scanner inside the student page."""
-        if not g.pupil:
-            return jsonify(ok=False, text="Log in again.", url=url_for("pupil_login")), 401
         k = klass_for_token(request.form.get("token", ""), g.now)
         if not k:
             return jsonify(ok=False, text="That code just expired. Keep pointing at the screen."), 410
-        problem = admit(k)
-        if problem:
-            return jsonify(ok=False, text=problem), 403
-        return jsonify(ok=True, url=url_for("pupil_attend", kid=k["id"]))
+        return admit(k, jsonify(ok=True, url=url_for("pupil_attend", kid=k["id"])))
 
     @app.route("/student/attend/<int:kid>", methods=["GET", "POST"])
-    @pupil_only
     def pupil_attend(kid):
         def stop(title, text, code):
             return render_template("message.html", title=title, text=text, student_link=True), code
 
         k = find("klass", kid)
-        if not k or not is_dynamic(k) or k["batch_id"] != g.pupil["batch_id"]:
-            return stop("You cannot enter this class", "It is not a class of your batch.", 403)
-        mark = store.mark.find_one({"_id": f"{kid}:{g.pupil['id']}"})
-        problem = None
-        if not mark:
-            if not is_open(k):
-                return stop("Attendance is closed", "Ask your teacher to add you.", 410)
-            if not has_entry(kid):
-                return stop("Scan the QR code first", "Scan the code on the classroom screen to enter.", 403)
-            if request.method == "POST":
-                device = request.cookies.get("device")
-                if not valid_device(device):
-                    problem = "Turn on cookies in your browser, then try again."
-                else:
-                    text, code = save_mark(k, g.pupil, device)
-                    if code == 200:
-                        return redirect(url_for("pupil_attend", kid=kid))
-                    problem = text
-        elif request.method == "POST":
-            problem = "Your attendance was already marked."
-        page = render_template("pupil_attend.html", k=k, mark=mark, problem=problem)
-        return with_device(app.make_response((page, 409 if problem else 200)))
-
-    @app.route("/student/password", methods=["GET", "POST"])
-    @pupil_only
-    def pupil_password():
+        if not k or not is_dynamic(k):
+            return stop("Scan the QR code first", "Scan the code on the classroom screen to enter.", 403)
+        mark = mark_of_phone(kid)
+        if mark:
+            who = find("student", mark["student_id"])
+            problem = None
+            if request.method == "POST" and request.form.get("student", type=int) != mark["student_id"]:
+                problem = "This phone already marked attendance in this class. One phone can mark only one student."
+            return render_template("pupil_attend.html", k=k, mark=mark, who=who, problem=problem), 409 if problem else 200
+        if not is_open(k):
+            return stop("Attendance is closed", "Ask your teacher to add you.", 410)
+        if not has_entry(kid):
+            return stop("Scan the QR code first", "Scan the code on the classroom screen to enter.", 403)
+        students, problem, code = students_of(k["batch_id"]), None, 200
+        who = last_student()
         if request.method == "POST":
-            pw = request.form.get("password", "")
-            if not check_password_hash(g.pupil["pw"], request.form.get("current", "")):
-                flash("Your current password is wrong.")
-            elif len(pw) < MIN_PASSWORD:
-                flash(f"Use a password of at least {MIN_PASSWORD} characters.")
+            sid = request.form.get("student", type=int)
+            who = next((s for s in students if s["id"] == sid), None)
+            if not who:
+                problem, code = "Choose your name.", 400
             else:
-                new = generate_password_hash(pw)
-                store.student.update_one({"_id": g.pupil["id"]}, {"$set": {"pw": new}})
-                session["spw"] = new[-12:]
-                flash("Password changed.")
-                return redirect(url_for("pupil_home"))
-        return render_template("pupil_password.html")
+                problem, code = save_mark(k, who, request.cookies["device"])
+                if code == 200:
+                    return remember(redirect(url_for("pupil_attend", kid=kid)), sid)
+        if who and who["batch_id"] != k["batch_id"]:
+            who = None
+        return render_template("pupil_attend.html", k=k, students=students, who=who, problem=problem), code
 
     return app
 

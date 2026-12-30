@@ -1,14 +1,27 @@
 {% extends "base.html" %}{% block title %}Mark attendance{% endblock %}
 {% block main %}
-{% if mark %}<div class="done" role="status"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 25l8 8 16-18"/></svg><h1>Attendance Successfully Marked!</h1><p>{{ mark.marked_at|local }}</p></div>
-{% else %}<h1>Mark attendance</h1>{% endif %}
 {% if problem %}<p class="notice bad" role="alert">{{ problem }}</p>{% endif %}
+{% if mark %}
+<div class="done" role="status"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 25l8 8 16-18"/></svg><h1>Attendance Successfully Marked!</h1><p>{{ mark.marked_at|local }}</p></div>
 <dl class="facts">
-  <div><dt>Name</dt><dd>{{ pupil.name }}</dd></div>
-  <div><dt>ID</dt><dd>{{ pupil.roll }}</dd></div>
+  {% if who %}<div><dt>Name</dt><dd>{{ who.name }}</dd></div>
+  <div><dt>ID</dt><dd>{{ who.roll }}</dd></div>{% endif %}
   <div><dt>Course</dt><dd>{{ k.subject }}</dd></div>
   <div><dt>Batch</dt><dd>{{ k.batch }}</dd></div>
 </dl>
-{% if not mark %}<form method="post" class="mark"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="big wide">Mark Attendance</button></form>
-<p class="hint">You are in. You do not need to scan again when the QR code changes.</p>{% endif %}
+{% else %}
+<h1>{{ 'Welcome back, ' ~ who.name if who and not problem else 'Mark attendance' }}</h1>
+<dl class="facts">
+  <div><dt>Course</dt><dd>{{ k.subject }}</dd></div>
+  <div><dt>Batch</dt><dd>{{ k.batch }}</dd></div>
+</dl>
+<form method="post" class="stack mark"><input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Your name <select name="student" required>
+    <option value="">Choose your name</option>
+    {% for group, list in students|groupby('dept') %}<optgroup label="{{ group }}">{% for s in list|sort(attribute='name') %}<option value="{{ s.id }}" {{ 'selected' if who and who.id == s.id }}>{{ s.name }} ({{ s.roll }})</option>{% endfor %}</optgroup>
+    {% endfor %}</select>{% if who and not problem %}<small>This is the name you chose last time. Change it if it is not you.</small>{% endif %}</label>
+  <button class="big wide">Mark Attendance</button>
+</form>
+<p class="hint">You are in. You do not need to scan again when the QR code changes.</p>
+{% endif %}
 {% endblock %}

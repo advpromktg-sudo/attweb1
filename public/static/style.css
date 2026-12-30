@@ -118,10 +118,8 @@ tbody tr:last-child td,.sheet tr:last-child td{border-bottom:0}
 .modes label{display:flex;gap:12px;padding:16px;border:1px solid #aebddf;border-radius:10px;cursor:pointer}
 .modes label:has(:checked){border-color:var(--blue);background:var(--blue-soft);box-shadow:inset 0 0 0 1px var(--blue)}
 .modes input{flex:none;width:20px;min-height:20px;height:20px;margin:2px 0 0;accent-color:var(--blue)}
-#take:not(:has([value=geo]:checked)) .only-geo,#take:not(:has([value=dynamic]:checked)) .only-dynamic{display:none}
-.logins{margin-top:20px;padding:18px 24px}.logins h2{font-size:1.0625rem}.logins p{margin:4px 0 0}.logins details{margin-top:8px}
+#take:not(:has([value=geo]:checked)) .only-geo{display:none}
 .heading{margin:36px 0 12px}
-.act form{display:inline-block}
 
 /* The changing QR code */
 .code{width:min(100%,60vh,520px)}.code .qr{width:100%}
@@ -134,8 +132,6 @@ tbody tr:last-child td,.sheet tr:last-child td{border-bottom:0}
 .stats dt{font-size:.875rem;color:var(--soft)}.stats dd{margin:0;font-size:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}
 
 /* Student pages */
-.pupil{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--sheet);border-bottom:1px solid var(--rule)}
-.pupil+main{padding-top:28px}
 .wide{width:100%}
 .scan{display:grid;gap:16px}.scan p{margin:0}
 .view{overflow:hidden;aspect-ratio:1;background:#000;border-radius:12px}

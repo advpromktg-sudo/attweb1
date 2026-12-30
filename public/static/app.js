@@ -292,7 +292,15 @@ if ($("student")) {
   fill($("dept"), depts, depts.length === 1 ? "" : "Choose your department");
   $("dept").addEventListener("change", sections);
   $("section").addEventListener("change", names);
+  const last = all.find((s) => String(s.id) === $("student").dataset.last);
+  if (last) $("dept").value = last.dept;
   sections();
+  if (last) {
+    // The name chosen last time on this phone
+    $("section").value = last.section;
+    names();
+    $("name").value = last.id;
+  }
 
   const show = (text, kind) => {
     $("result").hidden = false;
@@ -363,13 +371,12 @@ if ($("scan")) {
       const r = await fetch($("scan").dataset.url, { method: "POST", body: form });
       const d = await r.json();
       if (d.url) {
-        status(d.ok ? "Accepted. Opening attendance…" : d.text, d.ok ? "good" : "bad");
+        status("Accepted. Opening attendance…", "good");
         stop();
         window.location.assign(d.url);
         return true;
       }
       status(d.text, "bad");
-      if (r.status === 403) { stop(); return true; }
     } catch (e) {
       status(e instanceof SyntaxError ? "This page is too old. Reload it and try again." : "No internet connection. Keep pointing at the screen.", "bad");
     }
