@@ -9,6 +9,20 @@ function fill(select, items, first) {
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+// Sends a request again when the site is busy. The waits grow and differ, so 500 phones do not return together.
+async function send(url, options, tries = 6, busy = () => {}) {
+  for (let n = 1; ; n += 1) {
+    try {
+      const r = await fetch(url, { ...options, headers: { Accept: "application/json", ...options.headers } });
+      if (n >= tries || ![429, 502, 503, 504].includes(r.status)) return r;
+    } catch (e) {
+      if (n >= tries) throw e;
+    }
+    busy();
+    await wait(Math.min(8000, 400 * 2 ** n) * (0.5 + Math.random() / 2));
+  }
+}
+
 // Follows this device's location from the moment the page opens and keeps improving it.
 // onChange(place, problem) runs after every reading or error.
 function follow(onChange) {
@@ -99,7 +113,18 @@ document.querySelectorAll("dialog[data-show]").forEach((d) => d.showModal());
 document.querySelectorAll("form[data-confirm]").forEach((f) =>
   f.addEventListener("submit", (e) => { if (!window.confirm(f.dataset.confirm)) e.preventDefault(); }));
 
-// Classroom location, found as soon as the page opens
+// Add student: the RHN ID is often the email
+if ($("rhn-same")) {
+  const copy = () => {
+    $("rhn").readOnly = $("rhn-same").checked;
+    if ($("rhn-same").checked) $("rhn").value = $("email").value;
+  };
+  $("email").addEventListener("input", copy);
+  $("rhn-same").addEventListener("change", () => { if (!$("rhn-same").checked) $("rhn").value = ""; copy(); });
+  copy();
+}
+
+// Classroom location, found again every time attendance is taken
 if ($("place")) {
   const status = $("place-status");
   const help = $("place-help");
@@ -127,10 +152,13 @@ if ($("place")) {
     mapLink();
     if (metres <= 50) return say(`Location found, accurate to ${metres} m.`, "good");
     return say(`Location found, but only accurate to ${metres} m.`, "bad",
-      "This is common on laptops, which have no GPS. For an exact location, open this page on your phone in the classroom, or use a classroom you saved from your phone.");
+      "This is common on laptops, which have no GPS. For an exact location, open this page on your phone in the classroom, or enter the location by hand below.");
   });
   const find = () => {
     byHand = false;
+    // Never start with a location left over from an earlier class.
+    ["lat", "lng", "accuracy"].forEach((id) => { $(id).value = ""; });
+    mapLink();
     say("Finding your location…", "");
     place.start();
   };
@@ -147,26 +175,17 @@ if ($("place")) {
   };
   $("lat").addEventListener("input", typed);
   $("lng").addEventListener("input", typed);
-  if ($("room")) {
-    $("room").addEventListener("change", () => {
-      $("radius").value = $("room").selectedOptions[0].dataset.radius;
-      $("place").hidden = $("room").value !== "";
-    });
-  }
   form.addEventListener("submit", (e) => {
-    if (form.elements.mode && form.elements.mode.value !== "geo") return;
-    if ($("room") && $("room").value) return;
+    if (form.elements.mode.value !== "geo") return;
     if ($("lat").value && $("lng").value) return;
     e.preventDefault();
     say(status.classList.contains("bad") ? status.textContent : "Still finding your location. Wait a moment, then try again.", "bad",
       "You can also enter the location by hand below.");
   });
-  // The attendance page asks for the location only when Geo location is chosen.
-  if (form.elements.mode) {
-    const chosen = () => (form.elements.mode.value === "geo" ? find() : place.stop());
-    form.querySelectorAll("[name=mode]").forEach((m) => m.addEventListener("change", chosen));
-    if (form.elements.mode.value === "geo") find();
-  } else find();
+  // The location is asked for only when Geo location is chosen.
+  const chosen = () => (form.elements.mode.value === "geo" ? find() : place.stop());
+  form.querySelectorAll("[name=mode]").forEach((m) => m.addEventListener("change", chosen));
+  if (form.elements.mode.value === "geo") find();
 }
 
 // Running class: take the location from this device, usually the teacher's phone
@@ -192,43 +211,43 @@ if ($("move")) {
   });
 }
 
-// The changing QR code. The server sends each code before its turn, so it appears exactly on time.
+// The changing QR code. The server sends the codes before their turn, so each one appears exactly on time
+// and stays for its full time, even if an update is late.
 function rotating() {
   const codes = new Map();
   let shown = null;
-  let valid = 3000;
+  let rotate = 7000;
+  let ahead = null;        // server clock minus this page's clock
+  let doubt = Infinity;    // how wrong "ahead" can be
   const tick = () => {
-    const now = performance.now();
-    let active = null;
-    let next = Infinity;
-    codes.forEach((c, id) => {
-      if (now >= c.from && now < c.from + valid) active = { ...c, id };
-      else if (c.from > now) next = Math.min(next, c.from);
-      else codes.delete(id);
-    });
-    if (active) {
-      if (shown !== active.id) {
-        $("qr").innerHTML = active.qr;
-        $("qr").dataset.link = active.link;
-        shown = active.id;
+    const now = performance.now() + ahead;
+    const id = Math.floor(now / rotate);
+    const code = ahead === null ? null : codes.get(id);
+    $("qr").classList.toggle("wait", !code);
+    if (code) {
+      if (shown !== id) {
+        $("qr").innerHTML = code.qr;
+        $("qr").dataset.link = code.link;
+        shown = id;
       }
-      const left = active.from + valid - now;
-      $("qr").classList.remove("wait");
-      $("timer").textContent = `Scan now: ${Math.ceil(left / 1000)}`;
-      $("bar").style.transform = `scaleX(${left / valid})`;
+      const left = (id + 1) * rotate - now;
+      $("timer").textContent = `Scan now. New code in ${Math.ceil(left / 1000)}`;
+      $("bar").style.transform = `scaleX(${left / rotate})`;
     } else {
-      $("qr").classList.add("wait");
+      $("timer").textContent = "Getting the next code…";
       $("bar").style.transform = "scaleX(0)";
-      $("timer").textContent = next < Infinity ? `Next code in ${Math.ceil((next - now) / 1000)}` : "Getting the next code…";
     }
+    codes.forEach((c, old) => { if (old < id) codes.delete(old); });
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
   return (d, asked) => {
-    // The server measured "starts_in" about halfway through the request.
-    const sent = (asked + performance.now()) / 2;
-    valid = d.valid;
-    d.codes.forEach((c) => { if (!codes.has(c.id)) codes.set(c.id, { ...c, from: sent + c.starts_in }); });
+    const half = (performance.now() - asked) / 2;
+    const guess = d.now - asked - half;
+    // Keep the best measurement, unless a new one proves that a clock has moved (the laptop slept).
+    if (half < doubt || Math.abs(guess - ahead) > half + doubt) { ahead = guess; doubt = half; }
+    rotate = d.rotate;
+    d.codes.forEach((c) => codes.set(c.id, c));
   };
 }
 
@@ -238,7 +257,7 @@ if ($("live") && $("live").dataset.open === "1") {
   const refresh = async () => {
     try {
       const asked = performance.now();
-      const r = await fetch($("live").dataset.url);
+      const r = await fetch($("live").dataset.url, { signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined });
       if (!r.ok || r.redirected) throw new Error("bad response");
       const d = await r.json();
       if (!d.left) return window.location.reload();
@@ -319,11 +338,11 @@ if ($("student")) {
     show("Checking your location…", "");
     try {
       const c = await place.settle(25, 12000, 25000);
-      const r = await fetch($("student").dataset.url, {
+      const r = await send($("student").dataset.url, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ticket: $("student").dataset.ticket, student: Number($("name").value),
           lat: c.latitude, lng: c.longitude, accuracy: c.accuracy }),
-      });
+      }, 6, () => show("Many students are marking now. Trying again, keep this page open…", ""));
       const d = await r.json().catch(() => ({ ok: false, text: "The site did not answer properly. Try again." }));
       show(d.text, d.ok ? "good" : "bad");
       if (d.ok) { $("mark").hidden = true; place.stop(); }
@@ -331,6 +350,29 @@ if ($("student")) {
       show(err instanceof TypeError ? "No internet connection. Try again." : err.message, "bad");
     }
     button.disabled = false;
+  });
+}
+
+// Student chooses a name after a good scan. Without JavaScript the form still works.
+if ($("choose")) {
+  $("choose").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = $("choose").querySelector("button");
+    const say = (text, kind) => { $("choose-status").textContent = text; $("choose-status").className = `place-line ${kind}`; };
+    const body = new FormData($("choose"));
+    button.disabled = true;
+    say("Marking your attendance…", "");
+    try {
+      const r = await send(window.location.href, { method: "POST", body }, 6,
+        () => say("Many students are marking now. Trying again, keep this page open…", ""));
+      const d = await r.json();
+      if (d.ok) return window.location.replace(d.url);
+      say(d.text, "bad");
+    } catch (err) {
+      say(err instanceof SyntaxError ? "The site did not answer properly. Try again." : "No internet connection. Try again.", "bad");
+    }
+    button.disabled = false;
+    return undefined;
   });
 }
 
@@ -368,7 +410,7 @@ if ($("scan")) {
     form.set("csrf", $("scan").dataset.csrf);
     form.set("token", token);
     try {
-      const r = await fetch($("scan").dataset.url, { method: "POST", body: form });
+      const r = await send($("scan").dataset.url, { method: "POST", body: form }, 3);
       const d = await r.json();
       if (d.url) {
         status("Accepted. Opening attendance…", "good");
@@ -377,9 +419,11 @@ if ($("scan")) {
         return true;
       }
       status(d.text, "bad");
+      return false;
     } catch (e) {
       status(e instanceof SyntaxError ? "This page is too old. Reload it and try again." : "No internet connection. Keep pointing at the screen.", "bad");
     }
+    last = "";      // the same code may be tried again until it changes
     return false;
   };
   const loop = async () => {

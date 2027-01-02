@@ -1,5 +1,6 @@
 <div class="format">
-  <p>The file needs these four columns, in this order:</p>
-  <table><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th></tr><tr><td>24CSE001</td><td>Aarthi S</td><td>CSE</td><td>A</td></tr></table>
-  <p>Download a ready file: <a href="{{ url_for('static', filename='student-format.xlsx') }}" download>Excel</a> or <a href="{{ url_for('static', filename='student-format.csv') }}" download>CSV</a></p>
+  <p>The first row must have these headings:</p>
+  <p><strong>First name, Last name, Dept, Section, Email, RHN ID, College registration no, Phone no</strong></p>
+  <p>Only RHN ID can be empty. Write "same" there if it is the same as the email.</p>
+  <p>Download a ready file: <a href="{{ url_for('static', filename='student-format.xlsx') }}" download>Excel format</a></p>
 </div>

@@ -1,5 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["bom1"],
-  "functions": { "app.py": { "excludeFiles": "{tests/**,public/**}" } }
+  "fluid": true,
+  "functions": { "app.py": { "excludeFiles": "{tests/**,public/**}" } },
+  "headers": [
+    { "source": "/static/jsQR.js", "headers": [{ "key": "Cache-Control", "value": "public, max-age=2592000" }] }
+  ]
 }

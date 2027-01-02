@@ -25,7 +25,7 @@
       {% if is_open and not no_end %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="extend">Add 5 minutes</button></form>{% endif %}
       {% if not is_open %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="open">Open again</button></form>{% endif %}
       {% if is_open %}<form method="post" action="{{ url_for('klass_time', kid=k.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="second" name="action" value="close">Close now</button></form>{% endif %}
-      <a class="button second" href="{{ url_for('klass_csv', kid=k.id) }}">Download CSV</a>
+      <a class="button second" href="{{ url_for('klass_excel', kid=k.id) }}">Download Excel</a>
     </div>
     {% if is_open and not dynamic %}<form method="post" class="inline" action="{{ url_for('klass_range', kid=k.id) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -42,7 +42,7 @@
 </div>
 <h2>Students</h2>
 <div class="sheet"><table class="people">
-  <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th>Status</th><th>Details</th><th><span class="hide">Change</span></th></tr></thead>
+  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th><th>Status</th><th>Details</th><th><span class="hide">Change</span></th></tr></thead>
   {% for r in roster %}<tr id="s{{ r.id }}" data-student="{{ r.id }}">
     <td>{{ r.roll }}</td><td class="who">{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
     <td class="status {{ 'ok' if r.marked_at }}">{{ 'Present' if r.marked_at else 'Absent' }}</td>

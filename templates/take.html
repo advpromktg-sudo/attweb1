@@ -8,11 +8,12 @@
   <datalist id="subjects">{% for s in subjects %}<option value="{{ s }}"></option>{% endfor %}</datalist>
   <fieldset class="modes">
     <legend>How will students mark attendance?</legend>
-    <label><input type="radio" name="mode" value="dynamic" required><span><strong>Dynamic QR</strong><small>The code changes every {{ rotate|round(1)|string|replace('.0', '') }} seconds. Students scan it, choose their name and press Mark Attendance.</small></span></label>
+    <label><input type="radio" name="mode" value="dynamic" required><span><strong>Dynamic QR</strong><small>Each code stays on the screen for {{ rotate|round(1)|string|replace('.0', '') }} seconds. Students scan it, choose their name and press Mark Attendance.</small></span></label>
     <label><input type="radio" name="mode" value="geo" required><span><strong>Geo location</strong><small>One permanent QR code. Students must be inside the location range.</small></span></label>
   </fieldset>
   <div class="only-geo stack">
-    {% if rooms %}<label>Classroom <select name="room" id="room"><option value="" data-radius="40">Where I am now</option>{% for r in rooms %}<option value="{{ r.id }}" data-radius="{{ r.radius }}">{{ r.name }}</option>{% endfor %}</select></label>{% endif %}
+    <label>Classroom name (optional) <input name="room_name" maxlength="80" autocomplete="off" placeholder="Block A, Room 204"></label>
+    <p class="hint">Stand in the classroom. Its location is taken fresh each time you take attendance.</p>
     {% include "place.html" %}
     <label>Location range (metres) <input name="radius" id="radius" type="number" min="10" max="10000" value="40" required></label>
   </div>

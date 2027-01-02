@@ -2,7 +2,7 @@
 
 The teacher chooses one of two ways each time:
 
-- **Dynamic QR:** the QR code changes every 5 seconds. Students scan it, choose their name, and press Mark Attendance.
+- **Dynamic QR:** each QR code stays on the screen for 7 seconds, then the next one replaces it. Students scan it, choose their name, and press Mark Attendance.
 - **Geo location:** one permanent QR code. Students turn on GPS, scan it, choose department, section and name, and are marked only if their phone is in the classroom.
 
 It runs on Vercel and keeps all data in MongoDB Atlas.
@@ -71,23 +71,23 @@ It prints the address. This uses the same data as the online site if the link is
 
 ## 4. Use it
 
-1. **Batches, Create batch:** enter the college name, batch name and year of passing, and upload the students as Excel or CSV. The popup shows the format and has a file to download.
+1. **Batches, Create batch:** enter the college name, batch name and year of passing, and upload the students as Excel or CSV. The popup shows the format and has an Excel file to download. Each student needs first name, last name, department, section, email, college registration no and phone no. RHN ID is optional. Uploading a student whose registration no is already in the batch updates that student, so this is also how to add the new details to students saved earlier. Email, RHN ID and phone no are shown only to logged in teachers.
 2. **Open the batch, Take attendance:** enter the course, choose **Dynamic QR** or **Geo location**, and press Start Attendance. Attendance stays open until you press "Close now", unless you set a closing time.
 
 ### Dynamic QR
 
-1. Start attendance and put the screen on the projector. Each code is shown for 3 seconds with a countdown, then covered until the next one.
+1. Start attendance and put the screen on the projector. Each code is shown for 7 seconds with a countdown, and the next one appears at once.
 2. Students open `https://YOUR-PROJECT.vercel.app/student`, press **Scan QR code** and point at the screen. There is no password.
 3. After one good scan the phone is in. The code can change any number of times, and the student can still choose their name and press **Mark Attendance**. This access ends after 60 minutes, or when you close attendance.
 4. The browser remembers the name. Next time it is already chosen.
 
 ### Geo location
 
-1. The page finds your location when you choose this option. Check the range and start. Each batch has one QR code for each teacher and it never changes, so you can print it. It works only while Geo location attendance is open.
-2. **If you use a laptop:** laptops have no GPS and are often wrong by hundreds of metres. Either save the room once from your phone under **Classrooms** and choose it, or open the running class on your phone and press "Use this device's location instead".
+1. Stand in the classroom. The page finds its location fresh every time you choose this option, and you can add the classroom's name. Check the range and start. Each batch has one QR code for each teacher and it never changes, so you can print it. It works only while Geo location attendance is open.
+2. **If you use a laptop:** laptops have no GPS and are often wrong by hundreds of metres. Start attendance from your phone, or start on the laptop, then open the running class on your phone and press "Use this device's location instead".
 3. The range is 10 to 10000 metres and is the exact limit. If students in the room are refused, raise it, because indoor GPS is often off by 10 to 30 m.
 
-In both, fix mistakes with "Mark present" or "Mark absent". Past classes and percentages are in the batch's attendance report.
+In both, fix mistakes with "Mark present" or "Mark absent". Past classes and percentages are in the batch's attendance report. All downloads are Excel files.
 
 ## What stops cheating, and what does not
 
@@ -97,7 +97,7 @@ In both, fix mistakes with "Mark present" or "Mark absent". Past classes and per
 | Marking attendance from outside | The server measures the distance and refuses. |
 | One phone marking several friends | Refused for that class. |
 | Clearing cookies or using a private window to mark a friend | Works after a good scan or inside the range, but the teacher sees "Different phone from last time" if the friend has marked before. |
-| Dynamic QR: sending a photo of the code | The code is dead 3 seconds after it appears, so the photo is too late. |
+| Dynamic QR: sending a photo of the code | The code is dead 10 seconds after it appears (7 on the screen and 3 for slow internet), so the photo is usually too late. |
 | Dynamic QR: showing the screen to a friend on a live video call | **Not stopped.** Dynamic QR does not check location. Compare the live count with the people in the room. |
 | Choosing a friend's name | There is no password, so a name alone proves nothing. One phone can mark only one student in a class, and the teacher sees "Different phone from last time" or "Phone used by another student before". |
 | A fake GPS app | **Not stopped.** A website cannot detect it. With a permanent QR code this also works from home, so close attendance after class. Compare the live count with the number of people in the room. |
@@ -107,18 +107,31 @@ In both, fix mistakes with "Mark present" or "Mark absent". Past classes and per
 | Name | Default | Meaning |
 |---|---|---|
 | `MONGODB_URI` | none, required | MongoDB Atlas link |
-| `QR_ROTATE_SECONDS` | 5 | How often the dynamic QR code changes |
-| `QR_VALID_SECONDS` | 3 | How long each dynamic code is accepted. Raise it to 4 or 5 if slow internet makes students miss it. |
+| `QR_SECONDS` | 7 | How long each dynamic QR code stays on the screen |
+| `QR_GRACE_SECONDS` | 3 | How long a code is still accepted after it leaves the screen, for scans that arrive late. 0 is strictest. |
 | `ACCESS_MINUTES` | 60 | How long a student who scanned can still press Mark Attendance |
 | `BASE_URL` | the site's Vercel address | Public https address used in the QR code |
 | `APP_TZ` | Asia/Kolkata | Time zone |
 | `SECRET_KEY` | made once and kept in the database | Signs logins and QR codes |
 
+The older `QR_ROTATE_SECONDS` and `QR_VALID_SECONDS` are no longer used. Delete them from Vercel if you added them.
+
 Never put `MONGODB_URI` in the code or on GitHub. Anyone who has it can read and change all attendance.
 
-## Limits of the free plans
+## When 500 or more students mark together
 
-Atlas Free allows 0.5 GB and 100 operations a second, and pauses after 30 days without use. If a very large batch scans in the same second, some students may wait a few seconds.
+Each student needs only 3 database commands from scan to "Successfully Marked". The QR code is checked without the database, and every copy of the site keeps the open class (3 seconds) and the student list (15 seconds) in memory. So after "Close now", a phone may still be accepted for up to 3 seconds.
+
+If the site or the database is busy, the student's page tries again by itself. Tell students to keep the page open and not to reload it.
+
+The database plan sets the speed:
+
+| Atlas plan | Limit | 500 students, all in the same second |
+|---|---|---|
+| Free | 100 operations a second | everybody is marked in about 15 seconds (measured with a simulated limit) |
+| Flex | 500 operations a second | about 3 to 4 seconds (calculated) |
+
+Atlas Free also allows only 0.5 GB and 500 connections, and pauses after 30 days without use. Keep the database in Mumbai, because the site runs in Vercel's Mumbai region.
 
 ## Tests
 

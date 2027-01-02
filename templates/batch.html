@@ -14,21 +14,33 @@
 </dl>
 <div class="top heading"><h2>Students</h2><button class="{{ 'second' if students }}" data-open="add">Add student</button></div>
 {% if students %}<div class="sheet"><table class="people">
-  <thead><tr><th>Roll no</th><th>Name</th><th>Dept</th><th>Section</th><th><span class="hide">Delete</span></th></tr></thead>
-  {% for s in students %}<tr><td>{{ s.roll }}</td><td class="who">{{ s.name }}</td><td>{{ s.dept }}</td><td>{{ s.section }}</td>
+  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th><th>Email</th><th>RHN ID</th><th>Phone no</th><th><span class="hide">Delete</span></th></tr></thead>
+  {% for s in students %}<tr><td>{{ s.roll }}</td><td class="who">{{ s.name }}</td><td>{{ s.dept }}</td><td>{{ s.section }}</td><td>{{ s.email }}</td><td>{{ s.rhn }}</td><td>{{ s.phone }}</td>
   <td class="act">{% if can_edit %}<form method="post" action="{{ url_for('student_delete', sid=s.id) }}" data-confirm="Delete {{ s.name }} ({{ s.roll }}) and their attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger" aria-label="Delete {{ s.name }}">Delete</button></form>{% endif %}</td></tr>{% endfor %}
 </table></div>{% else %}<p class="blank">No students yet. Add them one by one or upload a file, then you can take attendance.</p>{% endif %}
 {% if can_edit %}<form class="end" method="post" action="{{ url_for('batch_delete', bid=b.id) }}" data-confirm="Delete {{ b.name }}, its students and all its attendance? This cannot be undone."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet danger">Delete this batch</button></form>{% endif %}
 
-<dialog id="add" aria-labelledby="add-title">
+<dialog id="add" aria-labelledby="add-title" {{ 'data-show' if problem }}>
   <div class="top"><h2 id="add-title">Add student</h2><button type="button" class="quiet" data-close>Close</button></div>
   <form method="post" action="{{ url_for('students_add', bid=b.id) }}" class="stack">
+    {% if problem %}<p class="notice bad" role="alert">{{ problem }}</p>{% endif %}
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Roll no <input name="roll" maxlength="80" autocomplete="off" required></label>
-    <label>Name <input name="name" maxlength="80" autocomplete="off" required></label>
     <div class="pair">
-      <label>Department <input name="dept" maxlength="80" required></label>
-      <label>Section <input name="section" maxlength="80" required></label>
+      <label>First name <input name="first" value="{{ form.first }}" maxlength="80" autocomplete="off" required></label>
+      <label>Last name <input name="last" value="{{ form.last }}" maxlength="80" autocomplete="off" required></label>
+    </div>
+    <div class="pair">
+      <label>Department <input name="dept" value="{{ form.dept }}" maxlength="80" required></label>
+      <label>Section <input name="section" value="{{ form.section }}" maxlength="80" required></label>
+    </div>
+    <label>Email <input name="email" id="email" type="email" value="{{ form.email }}" maxlength="80" autocomplete="off" required></label>
+    <div>
+      <label>RHN ID (optional) <input name="rhn" id="rhn" value="{{ form.rhn }}" maxlength="80" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" name="rhn_same" id="rhn-same" value="1" {{ 'checked' if form.rhn and form.rhn == form.email }}>Same as email</label>
+    </div>
+    <div class="pair">
+      <label>College registration no <input name="roll" value="{{ form.roll }}" maxlength="80" autocomplete="off" required></label>
+      <label>Phone no <input name="phone" type="tel" value="{{ form.phone }}" maxlength="20" autocomplete="off" required></label>
     </div>
     <button>Add student</button>
   </form>
@@ -36,7 +48,7 @@
     <summary>Upload many students from a file</summary>
     <form method="post" action="{{ url_for('students_add', bid=b.id) }}" class="stack" enctype="multipart/form-data">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label>Excel or CSV file <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required><small>If a roll no is already in the batch, that student is updated.</small></label>
+      <label>Excel or CSV file <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required><small>If a registration no is already in the batch, that student is updated.</small></label>
       {% include "format.html" %}
       <button class="second">Upload students</button>
     </form>
