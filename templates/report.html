@@ -3,19 +3,21 @@
 <p class="back"><a href="{{ url_for('batch', bid=b.id) }}">{{ b.name }}</a></p>
 <h1>Attendance report</h1>
 <form class="inline">
-  <label>Course <select name="subject"><option value="">All my courses</option>{% for s in subjects %}<option {{ 'selected' if s == subject }}>{{ s }}</option>{% endfor %}</select></label>
+  <label>Date <select name="day">{% for value, text in days %}<option value="{{ value }}" {{ 'selected' if value == day }}>{{ text }}</option>{% endfor %}<option value="all" {{ 'selected' if day == 'all' }}>All dates</option></select></label>
+  <label>Course <select name="subject"><option value="">{{ 'All courses' if user.is_admin else 'All my courses' }}</option>{% for s in subjects %}<option {{ 'selected' if s == subject }}>{{ s }}</option>{% endfor %}</select></label>
   <button class="second">Show</button><button class="second" name="format" value="excel">Download Excel</button>
 </form>
-<h2>Classes taken</h2>
-{% if taken %}<div class="sheet"><table>
-  <thead><tr><th>Course</th><th>Started</th><th>Present</th></tr></thead>
-  {% for k in taken %}<tr><td><a href="{{ url_for('klass', kid=k.id) }}">{{ k.subject }}</a>{% if k.closes_at > now %} <strong class="ok">Open now</strong>{% endif %}</td><td>{{ k.opened_at|local }}</td><td>{{ by_class.get(k.id, 0) }} of {{ lines|length }}</td></tr>{% endfor %}
-</table></div>{% else %}<p class="blank">No classes yet. They appear here after you take attendance.</p>{% endif %}
 <h2>Students</h2>
-<p class="hint">Counts only the classes you took. Below 75% is shown in red.</p>
-<div class="sheet"><table>
-  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th><th>Present</th><th>Percent</th></tr></thead>
-  {% for r in lines %}<tr><td>{{ r.roll }}</td><td>{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
-  <td>{{ r.present }} of {{ r.held }}</td><td class="{{ 'flag' if r.pct is not none and r.pct < 75 }}">{{ 'No classes' if r.pct is none else r.pct ~ '%' }}</td></tr>{% endfor %}
+{% if taken %}<p class="hint">{{ 'Counts the classes of every teacher.' if user.is_admin else 'Counts only the classes you took.' }} Below 75% is shown in red.</p>
+<div class="sheet"><table class="days">
+  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th>{% for k in taken %}<th>{{ k.title }}</th>{% endfor %}<th>Present</th><th>Percent</th></tr></thead>
+  {% for r in lines %}<tr><td>{{ r.roll }}</td><td>{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>{% for c in r.cells %}<td{% if c == 'Present' %} class="ok"{% endif %}>{{ c }}</td>{% endfor %}
+  <td>{{ r.present }} of {{ r.held }}</td><td class="{{ 'flag' if r.pct < 75 }}">{{ r.pct }}%</td></tr>{% endfor %}
 </table></div>
+<h2>Classes taken</h2>
+<div class="sheet"><table>
+  <thead><tr><th>Date</th><th>Course</th><th>Started</th><th>Present</th></tr></thead>
+  {% for k in taken %}<tr><td>{{ k.opened_at|local('%d-%m-%Y') }} {{ k.session }}</td><td>{% if k.teacher_id == user.id %}<a href="{{ url_for('klass', kid=k.id) }}">{{ k.subject }}</a>{% else %}{{ k.subject }}{% endif %}{% if k.closes_at > now %} <strong class="ok">Open now</strong>{% endif %}</td><td>{{ k.opened_at|local('%I:%M %p') }}</td><td>{{ by_class.get(k.id, 0) }} of {{ lines|length }}</td></tr>{% endfor %}
+</table></div>{% elif days %}<p class="blank">No class for this course on this date. Choose another date or All dates.</p>
+{% else %}<p class="blank">No classes yet. They appear here after you take attendance.</p>{% endif %}
 {% endblock %}

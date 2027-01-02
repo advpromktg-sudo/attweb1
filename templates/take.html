@@ -7,6 +7,11 @@
   <label>Course <input name="subject" list="subjects" maxlength="80" autocomplete="off" required></label>
   <datalist id="subjects">{% for s in subjects %}<option value="{{ s }}"></option>{% endfor %}</datalist>
   <fieldset class="modes">
+    <legend>Session</legend>
+    <label><input type="radio" name="session" value="FN" required {{ 'checked' if half == 'FN' }}><span><strong>FN</strong><small>Forenoon</small></span></label>
+    <label><input type="radio" name="session" value="AN" required {{ 'checked' if half == 'AN' }}><span><strong>AN</strong><small>Afternoon</small></span></label>
+  </fieldset>
+  <fieldset class="modes">
     <legend>How will students mark attendance?</legend>
     <label><input type="radio" name="mode" value="dynamic" required><span><strong>Dynamic QR</strong><small>Each code stays on the screen for {{ rotate|round(1)|string|replace('.0', '') }} seconds. Students scan it, choose their name and press Mark Attendance.</small></span></label>
     <label><input type="radio" name="mode" value="geo" required><span><strong>Geo location</strong><small>One permanent QR code. Students must be inside the location range.</small></span></label>

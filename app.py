@@ -704,10 +704,13 @@ def create_app(uri=None, db_name=None):
             timed = request.form.get("minutes", "").strip()
             minutes = number(timed, 1, 1440) if timed else None
             radius, place = number(request.form.get("radius"), MIN_RANGE_M, MAX_RANGE_M), None
+            half = request.form.get("session")
             if mode == "geo":
                 place = posted_place()
             if mode not in ("dynamic", "geo"):
                 flash("Choose Dynamic QR or Geo location.")
+            elif half not in SESSIONS:
+                flash("Choose FN or AN.")
             elif not subject or (timed and not minutes):
                 flash("Enter a course. The closing time can be empty, or 1 to 1440 minutes.")
             elif mode == "geo" and not place:
@@ -718,13 +721,26 @@ def create_app(uri=None, db_name=None):
                 now = int(time.time())
                 where = {**place, "room_name": field("room_name") or "the classroom", "radius": int(radius)} if mode == "geo" else {}
                 kid = store.add("klass", teacher_id=g.user["id"], batch_id=bid, batch=b["name"], subject=subject,
-                                mode=mode, opened_at=now,
+                                mode=mode, session=half, opened_at=now,
                                 closes_at=now + int(minutes * 60) if minutes else NO_END, **where)
                 close_others(bid, kid)
                 return redirect(url_for("klass", kid=kid))
             return redirect(url_for("take", bid=bid))
-        return render_template("take.html", b=b, rotate=QR_SECONDS,
+        return render_template("take.html", b=b, rotate=QR_SECONDS, half=session_of({"opened_at": time.time()}),
                                subjects=sorted(store.klass.distinct("subject", {"teacher_id": g.user["id"]})))
+
+    SESSIONS = ("FN", "AN")         # forenoon and afternoon
+
+    def session_of(k):
+        """FN or AN. Classes from before this was asked get it from the time they started."""
+        return k.get("session") or ("FN" if int(local(k["opened_at"], "%H")) < 13 else "AN")
+
+    def column_titles(klasses):
+        """"02-01-2027 FN" for each class. The course, then the time, is added only to tell two classes apart."""
+        titles = [f"{local(k['opened_at'], '%d-%m-%Y')} {session_of(k)}" for k in klasses]
+        for more in (lambda k: k["subject"], lambda k: local(k["opened_at"], "%I:%M %p")):
+            titles = [f"{t} {more(k)}" if titles.count(t) > 1 else t for t, k in zip(titles, klasses)]
+        return titles
 
     def my_klass(kid):
         return with_id(store.klass.find_one({"_id": kid, "teacher_id": g.user["id"]})) or abort(404)
@@ -812,7 +828,7 @@ def create_app(uri=None, db_name=None):
     @teacher_only
     def klass(kid):
         k = my_klass(kid)
-        return render_template("klass.html", k=k, roster=roster(k), how=how,
+        return render_template("klass.html", k=k, title=column_titles([k])[0], roster=roster(k), how=how,
                                is_open=is_open(k), dynamic=is_dynamic(k), no_end=k["closes_at"] == NO_END,
                                bad_link=bad_address())
 
@@ -944,8 +960,8 @@ def create_app(uri=None, db_name=None):
     @teacher_only
     def klass_excel(kid):
         k = my_klass(kid)
-        return excel_file(f"{k['subject']}_{local(k['opened_at'], '%Y-%m-%d_%H%M')}",
-                          "Attendance", WHO + ["Status", "Time", "How", "Check"],
+        return excel_file(f"{k['subject']}_{local(k['opened_at'], '%Y-%m-%d')}_{session_of(k)}",
+                          "Attendance", WHO + [column_titles([k])[0], "Time", "How", "Check"],
                           [who_cells(r) + ["Present" if r["marked_at"] else "Absent",
                                            local(r["marked_at"]) if r["marked_at"] else "", how(r), r["flag"] or ""]
                            for r in roster(k)])
@@ -953,23 +969,37 @@ def create_app(uri=None, db_name=None):
     @app.get("/batches/<int:bid>/report")
     @teacher_only
     def report(bid):
-        b, subject = get_batch(bid), request.args.get("subject", "")
-        mine = {"batch_id": bid, "teacher_id": g.user["id"]}
-        taken = listed(store.klass.find({**mine, **({"subject": subject} if subject else {})}).sort("opened_at", -1))
-        held = [k["id"] for k in taken]
-        present, by_class = {}, {}
-        for m in store.mark.find({"klass_id": {"$in": held}}, {"klass_id": 1, "student_id": 1}):
-            present[m["student_id"]] = present.get(m["student_id"], 0) + 1
+        """One column for each class. Shows the newest day first, or the chosen day, or all days."""
+        b, subject, day = get_batch(bid), request.args.get("subject", ""), request.args.get("day", "")
+        scope = {"batch_id": bid} if g.user["is_admin"] else {"batch_id": bid, "teacher_id": g.user["id"]}
+        every = [dict(k, day=local(k["opened_at"], "%Y-%m-%d"), session=session_of(k))
+                 for k in listed(store.klass.find(scope).sort("opened_at", -1))]
+        taken = [k for k in every if not subject or k["subject"] == subject]
+        days = list(dict.fromkeys(k["day"] for k in every))
+        if not day:
+            day = taken[0]["day"] if taken else "all"
+        if day != "all":
+            taken = [k for k in taken if k["day"] == day]
+        taken.sort(key=lambda k: (k["day"], k["session"] != "FN", k["opened_at"]))
+        for k, title in zip(taken, column_titles(taken)):
+            k["title"] = title
+        here, by_class = set(), {}
+        for m in store.mark.find({"klass_id": {"$in": [k["id"] for k in taken]}}, {"klass_id": 1, "student_id": 1}):
+            here.add((m["klass_id"], m["student_id"]))
             by_class[m["klass_id"]] = by_class.get(m["klass_id"], 0) + 1
-        data = [dict(s, held=len(held), present=present.get(s["id"], 0)) for s in students_of(bid)]
-        lines = [dict(r, pct=round(100 * r["present"] / r["held"]) if r["held"] else None) for r in data]
+        lines = []
+        for s in students_of(bid):
+            cells = ["Present" if (k["id"], s["id"]) in here else "Absent" for k in taken]
+            n = cells.count("Present")
+            lines.append(dict(s, cells=cells, held=len(taken), present=n, pct=round(100 * n / len(taken)) if taken else None))
         if request.args.get("format") == "excel":
-            return excel_file(f"{b['name']}_{subject or 'all'}_report",
-                              "Report", WHO + ["Classes held", "Present", "Percent"],
-                              [who_cells(r) + [r["held"], r["present"],
-                              "" if r["pct"] is None else r["pct"]] for r in lines])
-        subjects = sorted(store.klass.distinct("subject", mine))
-        return render_template("report.html", b=b, lines=lines, subject=subject, subjects=subjects,
+            return excel_file(f"{b['name']}_{subject or 'all'}_{'all_days' if day == 'all' else day}_report", "Report",
+                              WHO + [k["title"] for k in taken] + ["Classes held", "Present", "Percent"],
+                              [who_cells(r) + r["cells"] + [r["held"], r["present"], "" if r["pct"] is None else r["pct"]]
+                               for r in lines])
+        return render_template("report.html", b=b, lines=lines, subject=subject, day=day,
+                               days=[(d, f"{d[8:]}-{d[5:7]}-{d[:4]}") for d in days],
+                               subjects=sorted({k["subject"] for k in every}),
                                taken=taken, by_class=by_class, now=time.time())
 
     # ---------- student side ----------

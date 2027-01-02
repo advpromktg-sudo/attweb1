@@ -5,7 +5,9 @@ import re
 import secrets
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import Workbook, load_workbook
@@ -17,6 +19,10 @@ import app as appmod
 URI = os.environ.get("MONGODB_TEST_URI", "mongodb://127.0.0.1:27017")
 LAT, LNG = 13.0105, 80.2354
 HEAD = b"First name,Last name,Dept,Section,Email,RHN ID,College registration no,Phone no\n"
+
+
+def today(session):
+    return datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d-%m-%Y ") + session
 
 
 def sheet(response):
@@ -56,7 +62,7 @@ def teacher(site):
 
 
 def start(c, **data):
-    return post(c, "/batches/1/take", **{"mode": "geo", "lat": LAT, "lng": LNG, "room_name": "R1", "subject": "CN", "minutes": 10, "radius": 40, **data})
+    return post(c, "/batches/1/take", **{"mode": "geo", "lat": LAT, "lng": LNG, "room_name": "R1", "subject": "CN", "session": "FN", "minutes": 10, "radius": 40, **data})
 
 
 def upload(c, data, name):
@@ -240,14 +246,60 @@ def test_manual_mark_reports_and_csv(site, teacher):
     post(teacher, "/class/1/toggle/2", page="/class/1", to="absent")
     head, *rows = sheet(teacher.get("/class/1/excel"))
     assert head[:9] == ["College registration no", "First name", "Last name", "Dept", "Section", "Email", "RHN ID",
-                        "Phone no", "Status"]
+                        "Phone no", today("FN")]
     assert [r[8] for r in rows] == ["Absent", "Absent", "Present"]
     assert rows[0][:8] == ["1", "Anu", "K", "CSE", "A", "anu@x.in", "anu@x.in", "9876543210"]
     cell = load_workbook(io.BytesIO(teacher.get("/class/1/excel").data)).active["B4"]
     assert cell.value == "=Cmd()" and cell.data_type == "s"         # text, not a formula
     assert teacher.get("/class/1/csv").status_code == 404
     assert "100%" in teacher.get("/batches/1/report").text
-    assert [r[8:] for r in sheet(teacher.get("/batches/1/report?format=excel&subject=CN"))[1:]] == [[1, 0, 0], [1, 0, 0], [1, 1, 100]]
+    assert [r[8:] for r in sheet(teacher.get("/batches/1/report?format=excel&subject=CN"))[1:]] == [
+        ["Absent", 1, 0, 0], ["Absent", 1, 0, 0], ["Present", 1, 1, 100]]
+
+
+def test_report_has_a_column_for_each_class_of_the_day(site, teacher, monkeypatch):
+    first = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1)).replace(hour=9, minute=15, second=0)
+    morning = first.timestamp()                                             # the clock only moves forward
+    d1, d2 = (f"{first + timedelta(days=n):%d-%m-%Y}" for n in (0, 1))
+    day1, day2 = (f"{first + timedelta(days=n):%Y-%m-%d}" for n in (0, 1))
+    def at(hours):
+        monkeypatch.setattr(time, "time", lambda: morning + hours * 3600)
+    def columns(c=teacher, **q):
+        return sheet(c.get("/batches/1/report", query_string={"format": "excel", **q}))
+    def chosen(hours):
+        at(hours)
+        return re.search(r'value="(..)" required checked', teacher.get("/batches/1/take").text).group(1)
+    post(teacher, "/class/1/delete", page="/class/1")
+    assert "No classes yet" in teacher.get("/batches/1/report").text and len(columns()[0]) == 11
+    assert chosen(0) == "FN"
+    start(teacher, session="FN")
+    post(teacher, "/class/2/toggle/1", page="/class/2", to="present")
+    assert [chosen(3.7), chosen(3.8)] == ["FN", "AN"]                       # AN from 1 PM
+    start(teacher, session="AN", subject="DBMS")
+    assert start(teacher, session="").location == "/batches/1/take"
+    head, *rows = columns()
+    assert head[8:] == [f"{d1} FN", f"{d1} AN", "Classes held", "Present", "Percent"]
+    assert rows[0][8:] == ["Present", "Absent", 2, 1, 50]
+    at(5); start(teacher, session="FN", subject="OS")                       # two classes in one session
+    assert columns()[0][8:11] == [f"{d1} FN CN", f"{d1} FN OS", f"{d1} AN"]
+    at(24); start(teacher, session="FN")
+    assert columns()[0][8:-3] == [f"{d2} FN"]                          # the newest day by itself
+    assert len(columns(day=day1)[0]) == 14 and len(columns(day="all")[0]) == 15
+    assert columns(day="all", subject="CN")[0][8:-3] == [f"{d1} FN", f"{d2} FN"]
+    page = teacher.get(f"/batches/1/report?day={day1}").text
+    assert f"<th>{d1} AN</th>" in page and f"{d2} FN" not in page
+    assert "No class for this course" in teacher.get(f"/batches/1/report?day={day2}&subject=OS").text
+
+    post(teacher, "/account", action="add", name="U", email="u@x.in", password="longpass2")
+    u = site.test_client()
+    post(u, "/login", email="u@x.in", password="longpass2")
+    assert len(columns(u)[0]) == 11
+    start(u, session="AN", subject="AI")
+    assert columns(u, day="all")[0][8:-3] == [f"{d2} AN"]              # a teacher sees only their own
+    assert columns()[0][8:-3] == [f"{d2} FN", f"{d2} AN"]         # the admin sees everybody's
+    db = MongoClient(URI)[dbname(site)]
+    db.klass.update_many({}, {"$unset": {"session": ""}})                   # classes from an earlier version
+    assert columns(day=day1, subject="DBMS")[0][8] == f"{d1} AN"
 
 
 def test_whole_batch_uses_one_qr(site, teacher):

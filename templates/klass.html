@@ -3,7 +3,7 @@
 {% set present = roster|selectattr('marked_at')|list|length %}
 <p class="back"><a href="{{ url_for('batch', bid=k.batch_id) }}">{{ k.batch }}</a></p>
 <h1>{{ k.subject }}</h1>
-<p class="hint">{{ k.opened_at|local }}</p>
+<p class="hint"><strong>{{ title }}</strong>, started {{ k.opened_at|local("%I:%M %p") }}</p>
 {% if is_open and bad_link %}<p class="notice">Student phones cannot use this address. Phones share GPS and the camera only with an https site, so open this site through its https link. The README shows how.</p>{% endif %}
 <div class="live" id="live" data-url="{{ url_for('klass_live', kid=k.id) }}" data-open="{{ 1 if is_open else 0 }}" data-total="{{ roster|length }}">
   {% if is_open %}<div class="code">
@@ -42,7 +42,7 @@
 </div>
 <h2>Students</h2>
 <div class="sheet"><table class="people">
-  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th><th>Status</th><th>Details</th><th><span class="hide">Change</span></th></tr></thead>
+  <thead><tr><th>Reg no</th><th>Name</th><th>Dept</th><th>Section</th><th>{{ title }}</th><th>Details</th><th><span class="hide">Change</span></th></tr></thead>
   {% for r in roster %}<tr id="s{{ r.id }}" data-student="{{ r.id }}">
     <td>{{ r.roll }}</td><td class="who">{{ r.name }}</td><td>{{ r.dept }}</td><td>{{ r.section }}</td>
     <td class="status {{ 'ok' if r.marked_at }}">{{ 'Present' if r.marked_at else 'Absent' }}</td>

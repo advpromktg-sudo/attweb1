@@ -87,7 +87,13 @@ It prints the address. This uses the same data as the online site if the link is
 2. **If you use a laptop:** laptops have no GPS and are often wrong by hundreds of metres. Start attendance from your phone, or start on the laptop, then open the running class on your phone and press "Use this device's location instead".
 3. The range is 10 to 10000 metres and is the exact limit. If students in the room are refused, raise it, because indoor GPS is often off by 10 to 30 m.
 
-In both, fix mistakes with "Mark present" or "Mark absent". Past classes and percentages are in the batch's attendance report. All downloads are Excel files.
+In both, fix mistakes with "Mark present" or "Mark absent". All downloads are Excel files.
+
+### FN, AN and the attendance report
+
+Choose **FN** or **AN** each time you start attendance. It is already chosen from the clock (AN from 1 PM), and you can change it.
+
+The batch's **Attendance report** opens on the newest date and has one column for each class of that day, titled with the date and session, such as `02-01-2027 FN`. If two classes have the same date and session, the course is added to the title. Choose another date or **All dates** at the top. The Excel file has the same columns as the page. Teachers see the classes they took. The admin sees the classes of every teacher.
 
 ## What stops cheating, and what does not
 
